@@ -1,0 +1,12 @@
+cam_model: Pinhole
+cam_width: 640
+cam_height: 512
+scale: 1.0
+cam_fx: 658.99403
+cam_fy: 662.39871
+cam_cx: 318.94489
+cam_cy: 216.99224
+cam_d0: 0.014622
+cam_d1: 0.03721
+cam_d2: -0.023126
+cam_d3: -0.00352

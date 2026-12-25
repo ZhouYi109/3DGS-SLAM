@@ -1,0 +1,63 @@
+common:
+  dataset: mid360
+  livox_lidar_topic: /livox/lidar
+  imu_topic: /livox/imu
+roi:
+  height_max: 50.0
+  height_min: -50.0
+fasterlio:
+  lidar_type: 1
+  scan_line: 4
+  blind: 0.5
+  time_scale: 1e-3
+  skip_lidar_num: 0
+  point_filter_num: 2
+  max_iteration: 4
+  filter_size_scan: 0.25
+  filter_size_map: 0.25
+  ivox_grid_resolution: 0.3
+  ivox_nearby_type: 18
+  esti_plane_threshold: 0.1
+  use_aa: false
+  acc_cov: 0.1
+  gyr_cov: 0.1
+  b_acc_cov: 0.0001
+  b_gyr_cov: 0.0001
+  extrinsic_est_en: false
+  extrinsic_T:
+  - -0.011
+  - -0.02329
+  - 0.04412
+  extrinsic_R:
+  - 1
+  - 0
+  - 0
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 1
+  keep_first_imu_estimation: false
+  kf_dis_th: 0.5
+  kf_angle_th: 5.0
+  enable_icp_part: false
+  plane_icp_weight: 200.0
+  min_pts: 300
+  imu_filter: false
+  proj_kfs: false
+  align_gravity: false
+system:
+  with_loop_closing: false
+  with_ui: false
+  with_2dui: false
+  with_g2p5: false
+  with_3dgs: false
+  step_on_kf: false
+  enable_lidar_loc_skip: false
+  enable_lidar_loc_rviz: false
+  enable_lidar_odom_skip: false
+  evaluation: false
+  lidar_loc_skip_num: 4
+  lidar_odom_skip_num: 2
+  pub_tf: false

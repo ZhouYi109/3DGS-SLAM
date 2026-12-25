@@ -1,0 +1,6 @@
+<launch>
+  <rosparam command="load" file="$(dirname)/params.yaml" />
+  <node pkg="fast_livo" type="fastlivo_mapping" name="laserMapping" output="screen" required="true">
+    <rosparam command="load" file="$(dirname)/camera.yaml" />
+  </node>
+</launch>
