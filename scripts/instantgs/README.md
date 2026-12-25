@@ -17,10 +17,24 @@
 在部署目录执行以下命令，使用一个未占用的实验 ID。脚本拒绝覆盖现有目录。
 
 ```bash
-bash benchmark.sh IGS-002
-python3 summarize.py runs/IGS-002 --check-files
+bash benchmark.sh IGS-004
+python3 summarize.py runs/IGS-004 --check-files
 ```
 
 单独使用官方脚本时，先在 Bash 中执行 `source activate.sh`，它会切换到源码目录。默认档和 Quality 档分别运行 1000、1600 轮。每 8 张留出 1 张测试，按场景等权汇总。FPS 来自官方 render.py，同步测量并跳过每场景前 5 帧。
 
 产物在 `runs/<ID>/`，包括环境记录、两档日志、`eval/`、`eval_quality/` 和 `summary.json`。每个场景包含配置、PLY、渲染图、真值图、逐帧及平均指标。仅取回 JSON 时省略 `--check-files`。资料和实验输出均放在仓库之外。
+
+## 各阶段时长翻倍
+
+将 `double_schedule.py`、`compare_double.py` 和 `summarize.py` 放在部署根目录。在一次已有的完整基线运行上生成新配置，分别从头训练 2000 步和 3200 步。IGS-001 是基线，IGS-002 已保存首次翻倍结果。下例使用新编号 IGS-003，重跑时换用未占用的输出目录。
+
+```bash
+source activate.sh
+python "$IGROOT/double_schedule.py" "$IGROOT/runs/IGS-001" "$IGROOT/runs/IGS-003"
+python "$IGROOT/compare_double.py" "$IGROOT/runs/IGS-001" "$IGROOT/runs/IGS-003" --check-files
+```
+
+调度由每个场景的原始 config.json 决定。所有以步为单位的切换点、区间、间隔、延迟与窗口乘二，保留各阶段分辨率、批量、学习率端点和损失权重。脚本在启动前调用上游调度器，检查新阶段和增密/剪枝事件是否与原配置逐项对齐。`--check-only` 可单独执行此检查。
+
+比较脚本按场景等权统计，写入新运行目录的 `comparison.json`。其中 all 对 13 个场景直接取均值。加 `--check-files` 会在两次运行中核对 PLY 顶点数、渲染清单，并逐张比较留出视角的真值 PNG。仅取回元数据时可以省略此开关。
