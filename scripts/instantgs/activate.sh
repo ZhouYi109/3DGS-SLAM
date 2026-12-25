@@ -1,5 +1,5 @@
 # Source from bash. IGROOT may point to a different offline deployment.
-export IGROOT="${IGROOT:-$HOME/project/InstantGS-repro}"
+export IGROOT="${IGROOT:-$HOME/remotecode-bit/InstantGS-repro}"
 export MAMBA_ROOT_PREFIX="$IGROOT/mamba"
 eval "$("$IGROOT/bin/micromamba" shell hook -s bash)"
 micromamba activate "$IGROOT/env" || return 1

@@ -4,7 +4,7 @@
 
 ## 离线准备
 
-在联网客户端获取源代码及依赖并上传到 Linux GPU 工作目录。默认工作目录为 `~/project/InstantGS-repro`，可通过 `IGROOT` 改写。安装使用该目录下的以下文件。
+在联网客户端获取源代码及依赖并上传到 Linux GPU 工作目录。默认工作目录为 `~/remotecode-bit/InstantGS-repro`，可通过 `IGROOT` 改写。安装使用该目录下的以下文件。
 
 - `bin/micromamba` 为 Linux x86-64 可执行文件。本目录的 `source.lock` 来自官方 `environment.yml`，包含 160 个公开 Conda 包的 URL 和 MD5。在联网客户端按 URL 下载并校验各包后放到 `packages/{linux-64,noarch}/`，把锁文件和包一起传到工作目录。pip 部分由安装脚本执行。
 - `upstream.tar.gz` 的顶层须包含 `setup.py`、`viewer/` 和 `instantgs/`。将同一份归档解压到 `src/`，执行脚本和编译始终使用同一版本。

@@ -3,7 +3,7 @@
 set -eo pipefail
 run=${1:?provide a new run ID}
 [[ $run =~ ^[[:alnum:]][[:alnum:]_.-]*$ ]] || exit 2
-export IGROOT="${IGROOT:-$HOME/project/InstantGS-repro}"
+export IGROOT="${IGROOT:-$HOME/remotecode-bit/InstantGS-repro}"
 source "$IGROOT/activate.sh"
 root="$IGROOT/runs/$run"
 mkdir -p "$IGROOT/runs"

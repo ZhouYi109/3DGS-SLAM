@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Materialize a pinned Linux conda environment from files staged on the client.
 set -eo pipefail
-export IGROOT="${IGROOT:-$HOME/project/InstantGS-repro}"
+export IGROOT="${IGROOT:-$HOME/remotecode-bit/InstantGS-repro}"
 cd "$IGROOT"
 export MAMBA_ROOT_PREFIX="$IGROOT/mamba"
 mkdir -p logs
