@@ -4,7 +4,7 @@ project(gaussian_lic)
 SET(CMAKE_BUILD_TYPE "Release")
 # SET(CMAKE_CXX_FLAGS_RELEASE "$ENV{CXXFLAGS} -O3")
 set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CUDA_STANDARD 14)
+set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 -Wall -g -Wno-sign-compare -Wno-unused -Wno-comment -pthread")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -msse4.2")
@@ -33,7 +33,9 @@ option(USE_TENSORRT_DEPTH_COMPLETION "Build Gaussian-LIC with TensorRT depth com
 
 set(OpenCV_DIR ~/Software/opencv/opencv-4.7.0/build)
 find_package(OpenCV 4 REQUIRED)
-set(Torch_DIR /root/Software/libtorch/share/cmake/Torch)
+if(NOT Torch_DIR AND EXISTS "$ENV{HOME}/Software/libtorch/share/cmake/Torch")
+  set(Torch_DIR "$ENV{HOME}/Software/libtorch/share/cmake/Torch")
+endif()
 find_package(Torch REQUIRED)
 
 set(TENSORRT_ROOT "~/Software/TensorRT-8.6.1.6")
@@ -83,7 +85,7 @@ add_executable(gs_mapping
               ${PROJECT_SOURCE_DIR}/src/rasterizer/cuda_rasterizer/rasterizer_impl.cu)
 
 set_target_properties(gs_mapping PROPERTIES
-  CUDA_STANDARD 14
+  CUDA_STANDARD 17
   CUDA_STANDARD_REQUIRED ON)
 
 if(USE_TENSORRT_DEPTH_COMPLETION)

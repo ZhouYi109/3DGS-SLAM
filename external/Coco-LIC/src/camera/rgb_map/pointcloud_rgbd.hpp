@@ -171,6 +171,7 @@ struct Global_map
     double                                                       m_recent_visited_voxel_activated_time = 0.0;
     bool                                                         m_in_appending_pts = 0;
     int                                                          m_updated_frame_index = 0;
+    std::atomic<bool> m_stop_projection{false};
     std::shared_ptr< std::thread >                               m_thread_service;
     int                                                          m_if_reload_init_voxel_and_hashed_pts = true;
 

@@ -51,6 +51,7 @@ Dr. Fu Zhang < fuzhang@hku.hk >.
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <ostream>
 #include <sstream>
