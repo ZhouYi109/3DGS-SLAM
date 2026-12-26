@@ -11,19 +11,22 @@ def choices(root, ids):
         (root/f"E{i:03}/metrics.csv").open())} for i in ids}
 
 
-def frames(data, root):
-    scores = choices(root, [57, 60, 63])
+def frames(data, root, surface=False):
+    choices_to_show = ([(0, "Reference"), (63, "E063  Temporal blend"),
+                        (69, "E069  Static map"), (71, "E071  Occlusion aware")]
+                       if surface else [(0, "Reference"), (57, "Nearest"),
+                                        (60, "LiDAR + global"), (63, "LiDAR + temporal blend")])
+    scores = choices(root, [i for i, _ in choices_to_show if i])
     try:
         font = ImageFont.load_default(size=17)
     except TypeError:
         font = ImageFont.load_default()
-    names = sorted(scores[57])
+    names = sorted(next(iter(scores.values())))
     assert len(names) == 992 and all(sorted(s) == names for s in scores.values())
     for n in names:
         canvas = Image.new("RGB", (1036, 708), "#14262c")
         draw = ImageDraw.Draw(canvas)
-        for j, (i, label) in enumerate([(0, "Reference"), (57, "Nearest"),
-                                        (60, "LiDAR + global"), (63, "LiDAR + temporal blend")]):
+        for j, (i, label) in enumerate(choices_to_show):
             x, y = (j%2)*518, (j//2)*354
             if i:
                 image = Image.open(root/f"E{i:03}/render"/n).convert("RGB")
@@ -37,9 +40,9 @@ def frames(data, root):
             canvas.paste(image, (x, y+32))
             draw.text((x+12, y+6), label+"   "+suffix, fill="white", font=font)
         if n in ("000100.png", "000414.png", "000924.png", "000961.png", "001112.png"):
-            canvas.save(root/"E063"/n.replace(".png", ".jpg"), quality=96)
+            canvas.save(root/("E071" if surface else "E063")/n.replace(".png", ".jpg"), quality=96)
         sys.stdout.buffer.write(canvas.tobytes())
 
 
 if __name__ == "__main__":
-    frames(*map(Path, sys.argv[1:]))
+    frames(*map(Path, sys.argv[1:3]), surface="--surface" in sys.argv[3:])

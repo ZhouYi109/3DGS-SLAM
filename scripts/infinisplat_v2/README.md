@@ -146,3 +146,28 @@ python compare_lidar.py "$data" runs | ffmpeg -f rawvideo -pixel_format rgb24 -v
 - E061 removes splats violating free space in two or more views with more conflicts than supporting views. E061 summary merge_s includes E060 processing. Read carve_s for incremental timing.
 - E062 and E064 compare ownership filtering on/off with the same 4 m, 60 degree source-camera gate, always including the current block. E062 and E066 verify exact equality to the saved E060 tensor.
 - E063 and E066 use the same temporal interpolation of optical thickness with ownership off/on. E065 omits depth calibration, E067 selects only the nearest calibrated block. Source-view timing includes rebuilding the map from cached E060 factors. E063 world.pt stores all calibrated blocks in source order with lengths in merge.json by_source. The temporal renderer needs the E057 ordering. Loading all splats together will not reproduce the temporal blend.
+
+## E068–E073 · Local depth, surface association and visibility
+
+Run on Naga from the InfiniSplat-v2 folder with the environment above. Use a new output path for each repeat. E063 provides the full globally scaled world coordinates in source order. No new model training is required.
+
+```bash
+data=../datasets/mid360/E038
+python check_surface.py
+python local_depth.py "$data" runs/E057 ../FAST-LIVO2/runs runs/E063 runs/E068
+python surface_map.py "$data" runs/E057 runs/E068 runs/E069
+python render_surface.py "$data" runs/E057 runs/E069 runs/E069 global
+python render_surface.py "$data" runs/E057 runs/E069 runs/E070 blend
+python render_surface.py "$data" runs/E057 runs/E069 runs/E071 visible
+python render_surface.py "$data" runs/E057 runs/E069 runs/E072 pose
+python render_surface.py "$data" runs/E057 runs/E068 runs/E073 unmerged
+python compare_lidar.py "$data" runs --surface | ffmpeg -f rawvideo -pixel_format rgb24 -video_size 1036x708 -framerate 7.5 -i pipe:0 -an -vcodec libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -movflags +faststart runs/E071/surface.mp4
+```
+
+E068 smooths robust LiDAR residuals on a bilateral grid indexed by image coordinates and log depth. Corrections are applied along rays from the block center and capped at 7%. The E060 holdout pixel split is reused. Depth errors are paired at pixels covered before and after each correction. E068 tests the nearest corrected block only.
+
+E069 associates points within 3 cm cells. Each group contains at most one observation per source. Eligibility uses projected source depth, separation, color, sorted covariance scales and, for flat splats, the least-variance normal and point-to-plane offset. Merge moment estimates in the strongest contributor's axes. Unmatched points stay separate. The grouping is approximate and does not search neighboring cells. The global renderer culls spatial blocks conservatively without using source time.
+
+Keep E069/world.pt, membership.pt, merge.json and the E057 protocol and cameras together. The int32 membership tensor maps original rows (split by by_source) to merged indices. The map keeps one physical copy per merged surface sample. E070 interpolates optical thickness between two temporal neighbors, counting shared rows once. E071 renders expected depth and alpha of the dominant block at the query pose, reduces secondary opacity at depth conflicts and increases it in holes. E072 chooses the pair by projecting the query pose onto keyframe trajectory segments. The benchmark still uses the original intrinsics and clipping distances. E073 uses E068 with no association and ordinary temporal interpolation.
+
+For timing, E068 summary includes fitting and nearest rendering. E069 merge.json records the separate build and save. The summaries of render_surface.py report renderer setup in merge_s and the same value under setup_s in render_config.json. Their wall_s includes loading, setup, rendering, output and scoring. Add E069 build_wall_s once to include building the fused map. Only E071 and E072 make an extra depth pass at each blended query.
