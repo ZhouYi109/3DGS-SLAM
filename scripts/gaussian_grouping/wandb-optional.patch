@@ -1,0 +1,16 @@
+diff --git a/train.py b/train.py
+--- a/train.py
++++ b/train.py
+@@ -19,5 +19,4 @@ from tqdm import tqdm
+ from utils.image_utils import psnr
+ from argparse import ArgumentParser, Namespace
+ from arguments import ModelParams, PipelineParams, OptimizationParams
+-import wandb
+ import json
+@@ -244,4 +243,6 @@ if __name__ == "__main__":
+     if args.use_wandb:
++        import wandb
++
+         wandb.init(project="gaussian-splatting")
+         wandb.config.args = args
+         wandb.run.name = args.model_path
