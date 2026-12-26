@@ -123,3 +123,26 @@ python merge_fast.py "$data" runs/E057-repeat runs/E058-repeat
 python voxel_fast.py "$data" runs/E057-repeat runs/E058-repeat runs/E059-repeat
 python check_world.py "$data" runs/E057-repeat runs/E058-repeat
 ```
+
+## E060–E067 · MID360 LiDAR alignment and visibility tests
+
+Use FAST-LIVO2 body scans saved with pcd_save_en=true, type=1, interval=1 and colmap_output_en=false. Naga already has 1,323 binary PCDs at FAST-LIVO2/runs/E060/pcd, exported from feats_undistort in the IMU frame. Do not apply the LiDAR-to-IMU transform again. Use the original E034 IMU trajectory and E038 calibrated cameras at the same timestamps (+400 microseconds). The replay trajectory is only used to validate timestamp correspondence.
+
+Run from InfiniSplat-v2 with the Python environment above and the original E057 data. Change the output paths when repeating.
+
+```bash
+data=../datasets/mid360/E038
+tracks=../FAST-LIVO2/runs
+python lidar_merge.py "$data" runs/E057 "$tracks" runs/E060
+python carve_fast.py "$data" runs/E057 "$tracks" runs/E060 runs/E061
+for pair in "E062 gate" "E063 soft" "E064 fullgate" "E065 rawsoft" "E066 hardsoft" "E067 nearest"; do
+  set -- $pair
+  python source_view.py "$data" runs/E057 runs/E060 "runs/$1" "$2"
+done
+python compare_lidar.py "$data" runs | ffmpeg -f rawvideo -pixel_format rgb24 -video_size 1036x708 -framerate 7.5 -i pipe:0 -an -vcodec libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -movflags +faststart runs/E063/lidar.mp4
+```
+
+- E060 fits one median depth ratio per keyframe, then the median across four views. Scale centers about the mean camera position and scale Gaussian axes, keeping poses and clipping distances fixed. Compare held-out projections with alpha above 0.85 both times. Repeated keys use the same pixel split. Sample counts include repeats across chunks. Fit uses no held-out RGB views.
+- E061 removes splats violating free space in two or more views with more conflicts than supporting views. E061 summary merge_s includes E060 processing. Read carve_s for incremental timing.
+- E062 and E064 compare ownership filtering on/off with the same 4 m, 60 degree source-camera gate, always including the current block. E062 and E066 verify exact equality to the saved E060 tensor.
+- E063 and E066 use the same temporal interpolation of optical thickness with ownership off/on. E065 omits depth calibration, E067 selects only the nearest calibrated block. Source-view timing includes rebuilding the map from cached E060 factors. E063 world.pt stores all calibrated blocks in source order with lengths in merge.json by_source. The temporal renderer needs the E057 ordering. Loading all splats together will not reproduce the temporal blend.

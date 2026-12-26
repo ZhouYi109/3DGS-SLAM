@@ -12,14 +12,14 @@ from run import read_fast_cameras
 
 
 @torch.inference_mode()
-def evaluate(data, base, out, merged, info, plan, wh, start):
+def evaluate(data, base, out, merged, info, plan, wh, start, select=None):
     from infinisplat.pipeline import prepare_images
     from lpipsPyTorch import LPIPS
     from utils.image_utils import ImageMetrics
     from merge_fast import gpu, splats, save
 
     lp = LPIPS().cuda().eval()
-    args = splats(merged)
+    args = splats(merged) if select is None else None
     (out/"render").mkdir(exist_ok=True)
     before = {r["image"]: r for r in csv.DictReader((base/"metrics.csv").open())}
     names = [name for g in plan["submaps"] for name in g["tests"]]
@@ -38,18 +38,21 @@ def evaluate(data, base, out, merged, info, plan, wh, start):
         view = gpu(np.linalg.inv(poses[len(rows):len(rows)+len(tests)]))
         near = plan["near_plane"]*info["meters_per_unit"][i]
         batch_rows = []
-        for j in range(0, len(tests), 2):
+        batch = 2 if select is None else 1
+        for j in range(0, len(tests), batch):
+            if select is not None:
+                args = splats(select(i, poses[len(rows)+j]))
             rgb, alpha, meta = rasterization(
-                **args, viewmats=view[j:j+2], Ks=k[j:j+2], width=wh[0], height=wh[1],
+                **args, viewmats=view[j:j+batch], Ks=k[j:j+batch], width=wh[0], height=wh[1],
                 sh_degree=0, eps2d=.01, near_plane=near, packed=True,
                 rasterize_mode="classic", camera_model="pinhole", render_mode="RGB")
             del meta
             assert torch.isfinite(rgb).all()
             pred = rgb.clamp(0, 1).mul(255).round().byte()
-            truth = gt[j:j+2].cuda().mul(255).round().byte()
+            truth = gt[j:j+batch].cuda().mul(255).round().byte()
             metrics.add(zip(pred.permute(0, 3, 1, 2), truth, strict=True))
             holes = (alpha < .9).float().mean((1, 2, 3)).tolist()
-            for n, im, h in zip(tests[j:j+2], pred.cpu().numpy(), holes, strict=True):
+            for n, im, h in zip(tests[j:j+batch], pred.cpu().numpy(), holes, strict=True):
                 Image.fromarray(im).save(out/"render"/n, compress_level=1)
                 batch_rows.append(dict(image=n, submap=i, holes=h))
         for key, vector in metrics.per_view_scores().items():
@@ -65,7 +68,7 @@ def evaluate(data, base, out, merged, info, plan, wh, start):
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
-    result = dict(tests=len(rows), gaussians=len(merged), merge_s=info["merge_s"],
+    result = dict(tests=len(rows), gaussians=info["gaussians"], merge_s=info["merge_s"],
                   test_s=test, wall_s=perf_counter()-start)
     for key in list(rows[0])[2:]:
         result[key] = float(np.mean([r[key] for r in rows]))
