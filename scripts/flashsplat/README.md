@@ -95,3 +95,34 @@ per pixel. `probabilities.npy` and `labels.npy` follow the original PLY
 order. The view-space refinement branch additionally uses the current
 image. The report compares both branches against E050 on the same six
 reference frames.
+
+## E052 sparse-keyframe fusion and instance opacity
+
+Copy `parking_fusion.py`, `parking_dev_reference.json`, and the current
+`parking_distill.py` and `parking_report.py` alongside the E051 scripts.
+
+```bash
+root="$HOME/remotecode-bit/FlashSplat"
+source "$root/runtime.sh"
+python "$root/parking_fusion.py" "$root/parking_prompts.json" \
+    "$root/runs/E050-refine" "$root/runs/E051" "$root/runs/E052-repeat" \
+    --dev-reference "$root/parking_dev_reference.json"
+python "$root/parking_report.py" "$root/runs/E052-repeat" "$root/parking_reference.json"
+```
+
+The input poses and Gaussians are identical to E051. The runner uses
+MobileSAM at sparse keyframes and at a bounded number of views with weak
+propagation. It reprojects masks between posed views using the opacity-weighted
+mean surface depth and rejects inconsistent cross-view samples. A diagonal
+visibility-weighted initialization precedes a fit of two instance-opacity
+channels with the original RGB transmittance. The threshold for each class
+is calibrated on the three development views. The six test views are
+evaluated separately. The RGB-refined result reads the current evaluation
+image at export.
+
+`instance_opacity.npy` has one row per input Gaussian and columns for
+the rear and front SUV. `labels.npy` uses the same vertex order as E038.
+`--no-depth-gate` disables the depth weighting of Gaussian votes while
+retaining depth reprojection. `--steps 0` benchmarks the initializer alone.
+The report also counts label swaps and all wrong or missing pixels within
+8 pixels of the other instance's hand-drawn contour.

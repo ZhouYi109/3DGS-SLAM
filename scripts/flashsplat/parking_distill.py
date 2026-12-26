@@ -108,7 +108,10 @@ def export(args, split, setup, scene, views, probabilities, sam, black, previous
         scores = flashsplat_render(views[name], scene, PIPE, background,
                                    override_color=probabilities)["render"]
         mass, instance = scores[1:].max(dim=0)
-        mask = clean_mask(torch.where(mass >= args.cut, instance + 1, 0).cpu().numpy().astype(np.uint8))
+        threshold = mass.new_tensor(args.cut)
+        if threshold.ndim:
+            threshold = threshold[instance]
+        mask = clean_mask(torch.where(mass >= threshold, instance + 1, 0).cpu().numpy().astype(np.uint8))
         save_image(out / f"result_id_{name}", mask)
         save_image(out / f"result_{name}", overlay(rgb, mask))
         if name in setup["test"]:

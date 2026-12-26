@@ -31,6 +31,7 @@ def evaluate(out, annotations, test, image_refine, compare_previous):
         scores["refined"] = {}
     if compare_previous:
         scores.update(prev3d={}, prevrefined={})
+    interface = {stage: {"swapped": 0, "wrong_or_missing": 0, "pixels": 0} for stage in scores}
     for frame, polygons in annotations.items():
         with Image.open(out / f"rgb_{frame}") as raw:
             reference = Image.new("L", raw.size)
@@ -39,6 +40,8 @@ def evaluate(out, annotations, test, image_refine, compare_previous):
             draw.polygon([tuple(point) for point in polygon], fill=instance)
         reference.save(out / f"reference_id_{frame}")
         labels = np.asarray(reference)
+        near_contact = ((labels == 1) & (distance_transform_edt(labels != 2) <= 8)) | (
+            (labels == 2) & (distance_transform_edt(labels != 1) <= 8))
         if compare_previous:
             with Image.open(out / f"rgb_{frame}") as image:
                 colors = Image.new("RGBA", image.size)
@@ -52,12 +55,17 @@ def evaluate(out, annotations, test, image_refine, compare_previous):
             with Image.open(out / f"{stage}_id_{frame}") as image:
                 prediction = np.asarray(image)
             frames[frame] = [measure(prediction == i, labels == i) for i in (1, 2)]
+            wrong = near_contact & (prediction != labels)
+            interface[stage]["pixels"] += int(near_contact.sum())
+            interface[stage]["swapped"] += int((wrong & (prediction > 0)).sum())
+            interface[stage]["wrong_or_missing"] += int(wrong.sum())
     means = {
         stage: {metric: float(np.mean([obj[metric] for frame in values.values() for obj in frame]))
                 for metric in ("iou", "boundary_f1")}
         for stage, values in scores.items()
     }
-    return {"boundary_tolerance_px": 3, "per_frame": scores, "mean": means}
+    return {"boundary_tolerance_px": 3, "interface_distance_px": 8,
+            "per_frame": scores, "mean": means, "interface": interface}
 
 
 PAGE = """<!doctype html>
@@ -122,8 +130,8 @@ const choices = {
 };
 if(report.mean.refined) choices.refined='新版图像边缘细化';
 if(report.mean.prev3d){
- choices.prev3d='E050 三维标签';
- choices.prevrefined='E050 图像边缘细化';
+ choices.prev3d=report.previous_id+' 三维标签';
+ choices.prevrefined=report.previous_id+' 图像边缘细化';
 }
 if(report.reference_on_all_frames) choices.reference='人工参考轮廓';
 const frame=document.getElementById('frame'), play=document.getElementById('play');
@@ -156,8 +164,9 @@ play.addEventListener('click',()=>{
  play.textContent=timer===null?'播放':'暂停';
  play.setAttribute('aria-pressed',timer!==null);
 });
-for(const [key,title] of [['baseline','E049'],['prev3d','E050 三维标签'],
- ['result','新版三维标签'],['prevrefined','E050 图像边缘细化'],['refined','新版图像边缘细化']]){
+for(const [key,title] of [['baseline','E049'],['prev3d',report.previous_id+' 三维标签'],
+ ['result',report.experiment_id+' 三维标签'],['prevrefined',report.previous_id+' 图像边缘细化'],
+ ['refined',report.experiment_id+' 图像边缘细化']]){
  if(!report.mean[key]) continue;
  const row=document.getElementById('measures').insertRow();
  const result=report.mean[key];
@@ -171,13 +180,13 @@ draw();
 """
 
 
-def preview(out, image_refine, compare_previous):
+def preview(out, image_refine, compare_previous, previous_id, experiment_id):
     frame = "000451.png"
     kinds = [("rgb", "Held-out photo"), ("baseline", "E049"), ("result", "FastGS instance labels")]
     if image_refine:
         kinds[-1] = ("refined", "FastGS + RGB edge refinement")
     if compare_previous:
-        kinds[1:] = [("prev3d", "E050 map labels"), ("result", "E051 map labels")]
+        kinds[1:] = [("prev3d", f"{previous_id} map labels"), ("result", f"{experiment_id} map labels")]
     canvas = Image.new("RGB", (1260, 241), "#152023")
     draw = ImageDraw.Draw(canvas)
     for i, (kind, label) in enumerate(kinds):
@@ -196,13 +205,16 @@ def main(out, reference):
     annotations = json.loads(reference.read_text())
     scores = evaluate(out, annotations, run["test"], image_refine, compare_previous)
     (out / "metrics.json").write_text(json.dumps(scores, indent=2) + "\n")
-    data = {"frames": run["test"], "mean": scores["mean"],
+    previous_id = run.get("previous_id", "E050")
+    experiment_id = run.get("experiment_id", "E051" if compare_previous else "E050")
+    data = {"frames": run["test"], "mean": scores["mean"], "previous_id": previous_id,
+            "experiment_id": experiment_id,
             "reference_on_all_frames": compare_previous and set(annotations) == set(run["test"])}
     page = (PAGE.replace("__REPORT__", json.dumps(data))
             .replace("__TRAIN_VIEWS__", str(len(run["fit"])))
             .replace("__REFERENCE_VIEWS__", str(len(annotations))))
     (out / "index.html").write_text(page, encoding="utf-8")
-    preview(out, image_refine, compare_previous)
+    preview(out, image_refine, compare_previous, previous_id, experiment_id)
     print(json.dumps(scores["mean"]))
 
 
