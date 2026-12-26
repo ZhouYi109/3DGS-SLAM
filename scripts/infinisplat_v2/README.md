@@ -102,3 +102,24 @@ python -m infinisplat --model "$root/weights" --images-dir "$data/hypersim_provi
 Use a fresh output directory for each CLI run. See the
 [official examples](https://github.com/zju3dv/InfiniSplat/blob/8e8c2f33b7b2e01a77d47e73a8900bb9c86a9488/InfiniSplat_v2/examples/README.md)
 for scene provenance and the standalone viewer option.
+
+## E057–E059 · FAST-LIVO2 + InfiniSplat v2
+
+Adapted the [Instant NuRec static ownership rule](https://github.com/NVIDIA/instant-nurec/blob/20a36788e437148951678f644e2fbc5ef70f35ae/instant_nurec/predict/primitive_merge.py) for calibrated pinhole images. Recover metric scale and rigid pose per chunk from the four input cameras. Keep the closest covering chunk and the runner-up within 5 m of the best distance. If all frusta miss a point, keep its source. Render the entire result at each FAST-LIVO2 test pose with the original near plane converted to meters. No sky, ISP or dynamic layers.
+
+Optional E059 uses equal-weight covariance moment matching with activated opacity and SH DC averaging, targeting 1.8–2 M points. The saved world.pt is a CPU float32 tensor with columns xyz, quaternion wxyz, positive scales xyz, opacity and SH DC RGB. E058 merge.json records source counts before voxelization. check_world.py renders transformed chunks separately and checks PSNR against E057 on all held-out images.
+
+```bash
+root=~/remotecode-bit/InfiniSplat-v2
+source ~/remotecode-bit/InstantGS-repro/activate.sh
+cd "$root"
+export PYTHONPATH="$root/python:$root/upstream/InfiniSplat_v2/src:$root/da3/src:$HOME/remotecode-bit/InstantGS-repro/src"
+export TORCH_EXTENSIONS_DIR="$root/torch_extensions" TORCH_CUDA_ARCH_LIST=8.9
+export CC="$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-gcc" CXX="$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-g++"
+export HF_HUB_OFFLINE=1 OPENBLAS_NUM_THREADS=1
+data=../datasets/mid360/E038
+bash run.sh fast "$data" "$PWD/weights" runs/E057-repeat --near-plane 0.04 --views-per-map 4 --overlap 1 --median-k
+python merge_fast.py "$data" runs/E057-repeat runs/E058-repeat
+python voxel_fast.py "$data" runs/E057-repeat runs/E058-repeat runs/E059-repeat
+python check_world.py "$data" runs/E057-repeat runs/E058-repeat
+```
