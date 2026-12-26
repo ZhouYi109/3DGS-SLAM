@@ -1,0 +1,45 @@
+# InfiniSplat v2 · MID360 E040
+
+Run on the existing Naga RTX 4090. The deployment root is
+`~/remotecode-bit/InfiniSplat-v2`. The runner uses the CUDA/PyTorch runtime and
+VGG LPIPS assets from the InstantGS deployment, with InfiniSplat dependencies in
+its own `python/` directory.
+
+- InfiniSplat source: [8e8c2f33b7b2e01a77d47e73a8900bb9c86a9488](https://github.com/zju3dv/InfiniSplat/tree/8e8c2f33b7b2e01a77d47e73a8900bb9c86a9488/InfiniSplat_v2),
+  under `upstream/InfiniSplat_v2/src`.
+- Depth Anything 3: [41736238f5bced4debf3f2a12375d2466874866d](https://github.com/ByteDance-Seed/Depth-Anything-3/tree/41736238f5bced4debf3f2a12375d2466874866d),
+  under `da3/src`.
+- Base bundle: [b74fe1fa44059e420f09614d3b3d50e4334470af](https://huggingface.co/Edisoneh/InfiniSplat-v2/tree/b74fe1fa44059e420f09614d3b3d50e4334470af).
+  Place `config.json` and `model.safetensors` under `weights/`.
+
+```bash
+root="$HOME/remotecode-bit/InfiniSplat-v2"
+data="$HOME/remotecode-bit/datasets/mid360/E038"
+for mode in fast self; do
+  bash "$root/run.sh" "$mode" "$data" "$root/weights" "$root/runs/E040/$mode"
+done
+```
+
+The input is the 1,323 consecutive images with FAST-LIVO2 coverage in E038.
+Zero-based indices 0, 4, 8, … are keyframes. The 331 unique keyframes give 83
+four-view submaps, with the preceding group's last keyframe repeated in the
+final submap. Each of the remaining 992 frames is assigned to the submap whose
+four keyframe indices have the nearest mean, with ties going to the earlier
+submap. All submaps are reconstructed independently with zero refinement steps.
+
+The FAST-LIVO2 arm converts the supplied trajectory into each submap's effective
+camera coordinates. The self-estimated arm reconstructs with the official DA3
+pose prepass. For evaluation only, it estimates test camera pose and intrinsics
+in batches with the four submap keyframes as anchors and maps those poses into
+the existing submap's camera coordinates. A degenerate anchor fit uses
+interpolation within those four self-estimated poses and records the affected
+frames. Test images never enter the Gaussian reconstruction. Evaluation uses the
+official 518-pixel input preparation, gsplat and matching VGG LPIPS, SSIM and PSNR.
+
+Each arm writes `protocol.json`, `summary.json`, `metrics.csv`, rendered PNGs,
+and one NumPy Gaussian scene and test-camera archive per submap. Counts in the
+summary are the sum across independent maps. Mapping time covers synchronized
+four-view inference, test time includes test pose inference where applicable,
+rendering, scoring and output, and the total wall includes model load and scene
+serialization. Use a fresh output directory for a new wall-time benchmark.
+Existing completed submaps are reused when resuming a run.
