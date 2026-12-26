@@ -44,6 +44,39 @@ rendering, scoring and output, and the total wall includes model load and scene
 serialization. Use a fresh output directory for a new wall-time benchmark.
 Existing completed submaps are reused when resuming a run.
 
+## E055 overlapping views
+
+The DA3 four-view study keeps the original 331 keyframes and 992 test
+images. Consecutive submaps share two keyframes, with a final end-aligned
+window. Camera intrinsics for rendering are the elementwise median of the
+four effective anchor matrices. DA3 estimates the test pose from the
+anchors and test image batch. No test RGB enters scene reconstruction.
+
+```bash
+root="$HOME/remotecode-bit/InfiniSplat-v2"
+data="$HOME/remotecode-bit/datasets/mid360/E038"
+output="$root/runs/E055-repeat"
+bash "$root/run.sh" self "$data" "$root/weights" "$output" \
+    --near-plane 0.04 --median-k --overlap 2 --candidates
+source "$HOME/remotecode-bit/InstantGS-repro/activate.sh"
+python "$root/select_views.py" "$output" "$data"
+```
+
+Use `selected.json` for aggregate scores. The candidate CSV includes
+repeat views of the same test frame. Each selector picks exactly one map
+per frame, using only the time offset, local camera geometry, or a
+combination of low-alpha area, geometry, extrapolation and pose fallback.
+All methods share the same candidate generation and scoring wall time.
+The optional comparison video requires the E042 saved scenes and E054
+control scores, the InfiniSplat runtime and an FFmpeg executable.
+
+```bash
+export PYTHONPATH="$root/python:$root/upstream/InfiniSplat_v2/src:$root/da3/src"
+export TORCH_EXTENSIONS_DIR="$root/torch_extensions"
+python "$root/compare_overlap.py" "$output" "$data" \
+    "$root/runs/E042/near-0.04" "$root/runs/E054/near-0.04-fixed.csv"
+```
+
 ## Official demo on Naga
 
 Download `examples-png.zip` from the pinned base bundle locally, then upload

@@ -1,4 +1,4 @@
-"""Build and evaluate independent four-view InfiniSplat v2 submaps."""
+"""Build and evaluate independent InfiniSplat v2 submaps."""
 
 import argparse
 import csv
@@ -11,14 +11,18 @@ import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 
 
-def split_frames(names):
-    keys = list(range(0, len(names), 4))
-    if len(keys) < 4:
-        raise ValueError("At least four keyframes are required")
-    groups = [keys[start:start + 4] for start in range(0, len(keys), 4)]
-    groups[-1] = keys[-4:]
+def split_frames(names, key_stride=4, views_per_map=4, overlap=0):
+    if key_stride < 2 or not 0 <= overlap < views_per_map or not 2 <= views_per_map <= 46:
+        raise ValueError("Invalid stride, overlap or submap size")
+    keys = list(range(0, len(names), key_stride))
+    if len(keys) < views_per_map:
+        raise ValueError("Insufficient keyframes")
+    starts = list(range(0, len(keys) - views_per_map + 1, views_per_map - overlap))
+    if starts[-1] != len(keys) - views_per_map:
+        starts.append(len(keys) - views_per_map)
+    groups = [keys[start:start + views_per_map] for start in starts]
     centers = [np.mean(group) for group in groups]
-    tests = [index for index in range(len(names)) if index % 4]
+    tests = [index for index in range(len(names)) if index % key_stride]
     assignments = [[] for _ in groups]
     for index in tests:
         nearest = min(range(len(groups)), key=lambda group: abs(index - centers[group]))
@@ -106,7 +110,14 @@ def run(args, wall_start):
     names = (args.data / "frames.txt").read_text().splitlines()
     if len(set(names)) != len(names):
         raise ValueError("Duplicate frame names")
-    keys, groups, assignments = split_frames(names)
+    keys, groups, assignments = split_frames(names, args.key_stride, args.views_per_map, args.overlap)
+    if args.candidates:
+        # Include each inter-map gap up to the midpoint between adjacent keyframes.
+        assignments = []
+        for index, group in enumerate(groups):
+            left = max(0, group[0] - (args.key_stride - 1) // 2)
+            right = group[-1] + args.key_stride // 2 + 1 if index + 1 < len(groups) else len(names)
+            assignments.append([i for i in range(left, right) if i % args.key_stride])
     paths = [args.data / "images" / name for name in names]
     poses, intrinsic = read_fast_cameras(args.data, names) if args.mode == "fast" else (None, None)
     args.output.mkdir(parents=True, exist_ok=True)
@@ -118,8 +129,10 @@ def run(args, wall_start):
         for index, (anchors, targets) in enumerate(zip(groups, assignments, strict=True))
     ]
     manifest = {"mode": args.mode, "keyframes": [names[key] for key in keys],
-                "submaps": plan, "long_side": args.long_side, "refinement_steps": 0}
+                "submaps": plan, "long_side": args.long_side, "refinement_steps": 0, "near_plane": args.near_plane}
     manifest_path = args.output / "protocol.json"
+    if args.candidates or args.median_k:
+        manifest.update(candidates=args.candidates, median_k=args.median_k, pose_batch=args.pose_batch)
     if manifest_path.exists() and json.loads(manifest_path.read_text()) != manifest:
         raise ValueError("Output directory contains a different experiment protocol")
     write_json(manifest_path, manifest)
@@ -143,9 +156,9 @@ def run(args, wall_start):
         key_paths = [paths[key] for key in anchors]
         calibration = None
         if poses is not None:
-            calibration = {"c2w": poses[anchors], "intrinsics": np.repeat(intrinsic[None], 4, axis=0)}
+            calibration = {"c2w": poses[anchors], "intrinsics": np.repeat(intrinsic[None], len(anchors), axis=0)}
         result = pipeline.reconstruct(
-            key_paths, cameras=calibration, long_side=args.long_side, max_views=4,
+            key_paths, cameras=calibration, long_side=args.long_side, max_views=args.views_per_map,
             pose_mode=pose_mode, refinement_steps=0,
         )
         splats = {key: value.float().contiguous() for key, value in result["splats"].items()}
@@ -184,25 +197,28 @@ def run(args, wall_start):
                     torch.cuda.empty_cache()
                     continue
                 estimated = estimated[0].cpu().numpy()
-                test_k = estimated_k[0, 4:].cpu().numpy()
-                pixels = pixels[0, 4:]
+                test_k = estimated_k[0, len(anchors):].cpu().numpy()
+                pixels = pixels[0, len(anchors):]
                 if not np.isfinite(estimated).all():
                     raise ValueError("Non-finite predicted cameras")
                 try:
-                    test_poses, residual = transfer_cameras(estimated[:4], reference, estimated[4:])
+                    test_poses, residual = transfer_cameras(estimated[:len(anchors)], reference, estimated[len(anchors):])
                 except ValueError:
                     test_poses = interpolate_cameras(anchors, ids, reference)
                     residual, fallback = None, True
             if not np.isfinite(test_k).all() or (test_k[:, (0, 1), (0, 1)] <= 0).any():
                 raise ValueError("Invalid test image intrinsics")
+            if args.median_k:
+                center_k = np.median(result["intrinsics"].cpu().numpy(), axis=0)
+                test_k = np.repeat(center_k[None], len(ids), axis=0)
             height, width = pixels.shape[-2:]
             view = torch.as_tensor(np.linalg.inv(test_poses), device=device, dtype=torch.float32)
             k = torch.as_tensor(test_k, device=device, dtype=torch.float32)
             with torch.inference_mode():
-                rgb, _, _ = rasterization(
+                rgb, alpha, _ = rasterization(
                     means=splats["means"], quats=splats["quats"], scales=splats["scales"],
                     opacities=splats["opacities"].reshape(-1), colors=splats["sh"],
-                    viewmats=view, Ks=k, width=width, height=height, sh_degree=0, eps2d=.01,
+                    viewmats=view, Ks=k, width=width, height=height, sh_degree=0, eps2d=.01, near_plane=args.near_plane,
                     packed=True, rasterize_mode="classic", camera_model="pinhole", render_mode="RGB",
                 )
                 if not torch.isfinite(rgb).all():
@@ -210,10 +226,14 @@ def run(args, wall_start):
                 prediction = rgb.clamp(0, 1).mul(255).round().to(torch.uint8)
                 truth = pixels.to(device).mul(255).round().to(torch.uint8)
                 metrics.add(zip(prediction.permute(0, 3, 1, 2), truth, strict=True))
-            for test, color in zip(ids, prediction.cpu().numpy(), strict=True):
-                Image.fromarray(color).save(renders / names[test], compress_level=1)
+            holes = (alpha < 0.9).float().mean((1, 2, 3)).cpu().tolist()
+            for test, color, hole in zip(ids, prediction.cpu().numpy(), holes, strict=True):
+                directory = out if args.candidates else renders
+                Image.fromarray(color).save(directory / names[test], compress_level=1)
                 scored.append({"image": names[test], "submap": index,
                                "anchor_center_rmse": residual, "fallback": fallback})
+                if args.candidates:
+                    scored[-1]["low_alpha"] = hole
             all_poses.extend(test_poses)
             all_intrinsics.extend(test_k)
             start += len(ids)
@@ -237,6 +257,10 @@ def run(args, wall_start):
         names[test] for targets in assignments for test in targets
     ):
         raise ValueError("Test renders do not cover the prescribed split")
+    if args.candidates and not args.maps:
+        expected = set(names) - {names[key] for key in keys}
+        if {row["image"] for row in rows} != expected:
+            raise ValueError("Missing or unexpected test views")
     with (args.output / "metrics.csv").open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
@@ -244,7 +268,7 @@ def run(args, wall_start):
     counts = [item["gaussians"] for item in summaries]
     result = {
         "mode": args.mode, "keyframes": len({key for group in groups[:len(counts)] for key in group}),
-        "tests": len(rows), "submaps": len(counts), "processed_wh": summaries[0]["processed_wh"],
+        "tests": len({row["image"] for row in rows}), "submaps": len(counts), "processed_wh": summaries[0]["processed_wh"],
         "weights_sha256": pipeline.config["weights_sha256"],
         "mapping_s": sum(item["mapping_s"] for item in summaries),
         "test_s": sum(item["test_s"] for item in summaries),
@@ -253,6 +277,9 @@ def run(args, wall_start):
         **{key: float(np.mean([row[key] for row in rows])) for key in ("PSNR", "SSIM", "LPIPS")},
         "setup_s": setup, "wall_s": time.perf_counter() - wall_start,
     }
+    if args.candidates:
+        result["candidate_renders"] = len(rows)
+        result["candidate_means"] = {k: result.pop(k) for k in ("PSNR", "SSIM", "LPIPS")}
     write_json(args.output / "summary.json", result)
     print(json.dumps(result), flush=True)
 
@@ -265,5 +292,11 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--long-side", type=int, default=518)
     parser.add_argument("--pose-batch", type=int, default=4)
+    parser.add_argument("--near-plane", type=float, default=0.01)
+    parser.add_argument("--key-stride", type=int, default=4)
+    parser.add_argument("--views-per-map", type=int, default=4)
+    parser.add_argument("--overlap", type=int, default=0)
+    parser.add_argument("--median-k", action="store_true")
+    parser.add_argument("--candidates", action="store_true")
     parser.add_argument("--maps", type=int, help="Limit submaps for a smoke test")
     run(parser.parse_args(), time.perf_counter())
