@@ -1,0 +1,8 @@
+diff --git a/Tracking-Anything-with-DEVA/deva/ext/MobileSAM/tiny_vit_sam.py b/Tracking-Anything-with-DEVA/deva/ext/MobileSAM/tiny_vit_sam.py
+--- a/Tracking-Anything-with-DEVA/deva/ext/MobileSAM/tiny_vit_sam.py
++++ b/Tracking-Anything-with-DEVA/deva/ext/MobileSAM/tiny_vit_sam.py
+@@ -662,2 +662,2 @@
+-        # We have made some hack changes here to make it compatible with SAM-HQ
+-        return x, None
++        # The upstream SAM predictor expects a tensor from the image encoder.
++        return x

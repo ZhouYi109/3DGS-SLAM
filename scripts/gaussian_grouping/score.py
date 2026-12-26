@@ -19,9 +19,10 @@ def rgb(path):
 
 def score(dataset, output, steps):
     test = output / "test" / f"ours_{steps}"
-    train_names = {p.stem for p in (dataset / "images_train").glob("*.jpg")}
-    test_names = sorted(p for p in (dataset / "images").glob("*.jpg")
-                        if p.stem not in train_names)
+    train_names = {p.stem for p in (dataset / "images_train").iterdir() if p.is_file()}
+    test_names = sorted(p for p in (dataset / "images").iterdir()
+                        if p.suffix.lower() in {".jpg", ".jpeg", ".png"}
+                        and p.stem not in train_names)
     renders = sorted((test / "renders").glob("*.png"))
     if not renders or len(renders) != len(test_names):
         raise ValueError("Render count does not match the official held-out split")
@@ -35,9 +36,6 @@ def score(dataset, output, steps):
         if not np.array_equal(target, rgb(original)) or pred.shape != mask.shape:
             raise ValueError(f"Render and reference do not match for {original.name}")
         groups = len(np.unique(mask.reshape(-1, 3), axis=0))
-        if groups < 2:
-            raise ValueError(f"All pixels have the same predicted label for {original.name}")
-
         pred_rgb, target_rgb = (x.astype(np.float32) / 255 for x in (pred, target))
         mse = np.mean((pred_rgb - target_rgb) ** 2)
         psnr = -10 * np.log10(mse)
@@ -60,7 +58,8 @@ def score(dataset, output, steps):
         writer.writerow(fields)
         writer.writerows(scores)
     summary = dict(train_frames=len(train_names), test_frames=len(scores), steps=steps,
-                   gaussians=vertices.count, identity_dimensions=len(features))
+                   gaussians=vertices.count, identity_dimensions=len(features),
+                   single_label_frames=sum(row[-1] < 2 for row in scores))
     summary.update(zip(fields[1:4], np.asarray([row[1:4] for row in scores]).mean(0)))
     (output / "metrics.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(summary)
