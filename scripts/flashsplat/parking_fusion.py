@@ -58,11 +58,11 @@ def coordinates(view, points):
     return x.clamp(0, view.image_width - 1), y.clamp(0, view.image_height - 1), z, valid
 
 
-def warp_mask(view, points, mask, depth, alpha, target_alpha):
+def warp_mask(view, points, mask, depth, alpha, target_alpha, unknown=3):
     x, y, z, valid = coordinates(view, points)
     tolerance = 0.18 + 0.035 * z.clamp_min(0)
     valid &= (target_alpha > 0.65) & (alpha[y, x] > 0.65) & ((depth[y, x] - z).abs() < tolerance)
-    return torch.where(valid, mask[y, x], 3)
+    return torch.where(valid, mask[y, x], unknown)
 
 
 def propagate(name, keys, views, depths, masks, pixels):

@@ -126,3 +126,25 @@ the rear and front SUV. `labels.npy` uses the same vertex order as E038.
 retaining depth reprojection. `--steps 0` benchmarks the initializer alone.
 The report also counts label swaps and all wrong or missing pixels within
 8 pixels of the other instance's hand-drawn contour.
+
+## E053 full-sequence demo
+
+Copy `full_sequence.py` and `full_sequence_report.py` alongside the updated
+`parking_fusion.py`. The input is the E038 map and camera list, the E047
+training masks, and the E052 parking instance opacity.
+
+```bash
+root="$HOME/remotecode-bit/FlashSplat"
+source "$root/runtime.sh"
+python "$root/full_sequence.py" "$root/runs/E053-repeat"
+python "$root/full_sequence_report.py" "$root/runs/E053-repeat" --ffmpeg /path/to/ffmpeg
+```
+
+The runner fuses all 1,157 training views using sparse E047 masks, depth
+propagation, and a fitted instance opacity. It projects full-map instance
+IDs on all 1,323 cameras, including 166 held-out views. The inputs are
+class-agnostic tracked masks, which may fragment a physical object or
+label background regions. The export keeps the E052 labels for the two
+refined SUVs. `ids/` saves one uint16 instance map per camera, and both
+NumPy arrays use original PLY row order. The offline page uses
+`sequence.mp4`, `heldout.mp4`, and `poster.jpg` from its directory.
