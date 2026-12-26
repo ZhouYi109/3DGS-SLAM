@@ -4,6 +4,7 @@
 #include "mapping.h"
 #include "gaussian.h"
 #include <atomic>
+#include <cstdlib>
 std::atomic<bool> exit_flag(false),gaussians_initialized(false);
 std::mutex m_buf;
 std::string root;

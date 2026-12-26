@@ -11,7 +11,8 @@ else
     flags+=(-I"$inc/python3.10" -I"$e/targets/x86_64-linux/include/cccl" -O0)
     link+=(-lpython3.10 -lroslib)
     objs=$lic/build/Gaussian-LIC/CMakeFiles/gs_mapping.dir/src
-    sed -n '/^void mapping(/,/^}/p' "$src/mapping.cpp" > official_mapping.inc
+    sed -n '/^void mapping(/,/^}/p' "$src/mapping.cpp" |
+        sed 's/^    evaluateVisualQuality(/    if (!std::getenv("MID360_SKIP_NATIVE_EVAL")) evaluateVisualQuality(/' > official_mapping.inc
     "$cc" "${flags[@]}" -I"$src" -I"$d/libtorch/include" -I"$d/libtorch/include/torch/csrc/api/include" -I"$e/targets/x86_64-linux/include" -DUSE_TENSORRT_DEPTH_COMPLETION=0 -c lic.cc -o lic.o
     "$cc" lic.o $(find "$objs" -name '*.o' ! -name mapping.cpp.o) -o lic "${link[@]}" -ltorch -ltorch_cpu -ltorch_cuda -lc10 -lc10_cuda -lcudart -lcv_bridge -lyaml-cpp -lroscpp -lroscpp_serialization -lrostime -lrosconsole -lpcl_common -lboost_system -lboost_thread -ltf_conversions -leigen_conversions -lgomp
 fi

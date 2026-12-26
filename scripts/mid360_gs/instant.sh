@@ -7,5 +7,5 @@ py=("$g/ld-linux-x86-64.so.2" --library-path "$g:$LD_LIBRARY_PATH" "$CONDA_PREFI
 m=$IGROOT/runs/${1:-E036}
 mkdir -p "${m%/*}"
 mkdir "$m"
-"${py[@]}" train.py -s "$r/datasets/mid360/E036" -m "$m" --eval --quiet
+"${py[@]}" train.py -s "${2:-$r/datasets/mid360/E036}" -m "$m" --eval --quiet
 "${py[@]}" render.py -m "$m" --quiet

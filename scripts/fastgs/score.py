@@ -8,7 +8,8 @@ import numpy as np
 from PIL import Image
 
 data, run, step = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-views = (data / "frames.txt").read_text().splitlines()[::8]
+manifest = data / "test.txt"
+views = manifest.read_text().splitlines() if manifest.is_file() else (data / "frames.txt").read_text().splitlines()[::8]
 test = run / "test" / f"ours_{step}"
 renders = sorted((test / "renders").glob("*.png"))
 assert len(views) == len(renders) > 0

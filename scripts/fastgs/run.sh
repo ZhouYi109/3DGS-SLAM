@@ -3,8 +3,8 @@ set -eo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/runtime.sh"
 iterations=${2:-30000}
 out="$fast_root/runs/${1:-E037}"
-source_data="$HOME/remotecode-bit/datasets/mid360/E036"
-data="$fast_root/data/E037"
+source_data=${3:-$HOME/remotecode-bit/datasets/mid360/E036}
+data="$fast_root/data/${1:-E037}"
 if [[ ! -s "$data/sparse/0/points3D.ply" ]]; then
     python "$fast_root/prepare.py" "$source_data" "$data"
 fi
