@@ -38,3 +38,8 @@ map training, and revisitation or geometry fusion are outside this benchmark.
 The FlashSplat rasterizer also renders the four held-out RGBs and alpha-composited label colors in
 `comparison.jpg` provide a visual check. Timing JSON and CSV are under
 `runs/<run name>/`. For a three-view installation check append `--smoke`.
+
+Use `bash ~/remotecode-bit/FlashSplat/run.sh E049-repeat --fastgs` to
+label the FastGS E038 map instead. It uses the same LM cameras, frame
+split, E047 masks, and timing protocol. The exported labels follow the
+FastGS PLY ordering for that run.
