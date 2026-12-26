@@ -71,3 +71,27 @@ polygons on three held-out views. It averages over the two vehicles and
 three frames. E049 groups are matched to the two vehicles using evidence
 from the 13 fitting views. Copy the output directory intact and open
 `index.html` locally.
+
+## E051 multiview label fitting
+
+Place `parking_distill.py` next to the E050 scripts. Use the completed E050
+output directory as the preceding run. The refined E050 output on Naga
+is `runs/E050-refine`.
+
+```bash
+root="$HOME/remotecode-bit/FlashSplat"
+source "$root/runtime.sh"
+python "$root/parking_distill.py" "$root/parking_prompts.json" \
+    "$root/runs/E050-refine" "$root/runs/E051-repeat" --crop-refine
+python "$root/parking_report.py" "$root/runs/E051-repeat" "$root/parking_reference.json"
+```
+
+E051 adds projection-prompted SAM masks from nearby training frames to
+the 13 manually prompted anchors. The differentiable FlashSplat dependency
+fits three class probabilities per Gaussian while keeping the E038
+positions, covariances, opacities, and colors fixed. The map-only masks
+come from compositing these probabilities and selecting a single class
+per pixel. `probabilities.npy` and `labels.npy` follow the original PLY
+order. The view-space refinement branch additionally uses the current
+image. The report compares both branches against E050 on the same six
+reference frames.

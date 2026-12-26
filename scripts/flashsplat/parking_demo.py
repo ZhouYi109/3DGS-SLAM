@@ -88,9 +88,10 @@ def clean_mask(labels):
     return cleaned
 
 
-def refine_image(sam, rgb, projected):
+def refine_image(sam, rgb, projected, *, local_crop=False):
     """Optional image-space result prompted entirely by the projected instances."""
-    sam.set_image(rgb)
+    if not local_crop:
+        sam.set_image(rgb)
     candidates = []
     for instance in (1, 2):
         prior = projected == instance
@@ -109,10 +110,24 @@ def refine_image(sam, rgb, projected):
             y, x = np.unravel_index(ndimage.distance_transform_edt(other).argmax(), prior.shape)
             points.append([x, y])
             signs.append(0)
+        points = np.asarray(points)
+        if local_crop:
+            margin = max(24, round(max(xs.max() - xs.min(), ys.max() - ys.min()) * 0.16))
+            x0, y0 = max(0, xs.min() - margin), max(0, ys.min() - margin)
+            x1, y1 = min(width, xs.max() + margin + 1), min(height, ys.max() + margin + 1)
+            sam.set_image(rgb[y0:y1, x0:x1].copy())
+            visible = ((points >= [x0, y0]) & (points < [x1, y1])).all(1)
+            points = points[visible] - [x0, y0]
+            signs = np.asarray(signs)[visible]
+            box -= [x0, y0, x0, y0]
         proposals, quality, _ = sam.predict(
-            box=box, point_coords=np.asarray(points), point_labels=np.asarray(signs),
+            box=box, point_coords=points, point_labels=np.asarray(signs),
             multimask_output=True,
         )
+        if local_crop:
+            full = np.zeros((len(proposals), height, width), dtype=bool)
+            full[:, y0:y1, x0:x1] = proposals
+            proposals = full
         agreement = (proposals & prior).sum((1, 2)) / (proposals | prior).sum((1, 2))
         best = (0.7 * agreement + 0.3 * quality).argmax()
         candidates.append(proposals[best] if agreement[best] >= 0.70 else prior)

@@ -23,12 +23,14 @@ def measure(prediction, reference):
     }
 
 
-def evaluate(out, annotations, test, image_refine):
+def evaluate(out, annotations, test, image_refine, compare_previous):
     if not annotations or set(annotations) - set(test):
         raise ValueError("Reference polygons must belong to held-out frames")
     scores = {"baseline": {}, "result": {}}
     if image_refine:
         scores["refined"] = {}
+    if compare_previous:
+        scores.update(prev3d={}, prevrefined={})
     for frame, polygons in annotations.items():
         with Image.open(out / f"rgb_{frame}") as raw:
             reference = Image.new("L", raw.size)
@@ -37,6 +39,15 @@ def evaluate(out, annotations, test, image_refine):
             draw.polygon([tuple(point) for point in polygon], fill=instance)
         reference.save(out / f"reference_id_{frame}")
         labels = np.asarray(reference)
+        if compare_previous:
+            with Image.open(out / f"rgb_{frame}") as image:
+                colors = Image.new("RGBA", image.size)
+                draw = ImageDraw.Draw(colors)
+                for polygon, color in zip(polygons, ("#2adcbe", "#ff9d2e")):
+                    path = [tuple(point) for point in polygon]
+                    draw.line(path + path[:1], fill=color, width=2, joint="curve")
+                Image.alpha_composite(image.convert("RGBA"), colors).convert("RGB").save(
+                    out / f"reference_{frame}")
         for stage, frames in scores.items():
             with Image.open(out / f"{stage}_id_{frame}") as image:
                 prediction = np.asarray(image)
@@ -78,7 +89,7 @@ label b{display:inline-block;width:11px;height:11px;border-radius:50%;margin-rig
 </style>
 <header>
  <h1>FastGS 车辆实例分割</h1>
- <p>MID360 实采停车场 · 13 张提示帧 · 6 张留出视角</p>
+ <p>MID360 实采停车场 · __TRAIN_VIEWS__ 张拟合帧 · 6 张留出视角</p>
 </header>
 <div class="controls">
  <button id="play" type="button" aria-pressed="false">播放</button>
@@ -99,7 +110,7 @@ label b{display:inline-block;width:11px;height:11px;border-radius:50%;margin-rig
  <thead><tr><th scope="col">留出轮廓</th><th scope="col">实例 mIoU</th><th scope="col">边界 F1</th></tr></thead>
  <tbody id="measures"></tbody>
 </table>
-<p class="note">3 张留出帧、每张 2 辆车，参照为逐帧人工多边形。边界容差为 3 像素。
+<p class="note">__REFERENCE_VIEWS__ 张留出帧、每张 2 辆车，参照为逐帧人工多边形。边界容差为 3 像素。
 三维标签由同一份 205,635 高斯的 FastGS E038 地图按位姿投影。
 图像细化视图使用当前帧 RGB，车辆提取视图显示当前视角下的可见部分。</p>
 <script>
@@ -110,6 +121,11 @@ const choices = {
  isolated1:'只看后方灰色 SUV', isolated2:'只看前方深色 SUV'
 };
 if(report.mean.refined) choices.refined='新版图像边缘细化';
+if(report.mean.prev3d){
+ choices.prev3d='E050 三维标签';
+ choices.prevrefined='E050 图像边缘细化';
+}
+if(report.reference_on_all_frames) choices.reference='人工参考轮廓';
 const frame=document.getElementById('frame'), play=document.getElementById('play');
 const name=document.getElementById('name');
 const picks=['left','right'].map(id=>document.getElementById(id));
@@ -119,7 +135,8 @@ for(const [index,pick] of picks.entries()){
  for(const [value,title] of Object.entries(choices)){
   pick.add(new Option(title,value));
  }
-  pick.value=index===0?'baseline':(report.mean.refined?'refined':'result');
+  pick.value=report.mean.prev3d?(index===0?'prev3d':'result'):
+    (index===0?'baseline':(report.mean.refined?'refined':'result'));
  pick.addEventListener('change',draw);
 }
 function draw(){
@@ -139,7 +156,8 @@ play.addEventListener('click',()=>{
  play.textContent=timer===null?'播放':'暂停';
  play.setAttribute('aria-pressed',timer!==null);
 });
-for(const [key,title] of [['baseline','E049'],['result','新版三维标签'],['refined','新版图像边缘细化']]){
+for(const [key,title] of [['baseline','E049'],['prev3d','E050 三维标签'],
+ ['result','新版三维标签'],['prevrefined','E050 图像边缘细化'],['refined','新版图像边缘细化']]){
  if(!report.mean[key]) continue;
  const row=document.getElementById('measures').insertRow();
  const result=report.mean[key];
@@ -153,11 +171,13 @@ draw();
 """
 
 
-def preview(out, image_refine):
+def preview(out, image_refine, compare_previous):
     frame = "000451.png"
     kinds = [("rgb", "Held-out photo"), ("baseline", "E049"), ("result", "FastGS instance labels")]
     if image_refine:
         kinds[-1] = ("refined", "FastGS + RGB edge refinement")
+    if compare_previous:
+        kinds[1:] = [("prev3d", "E050 map labels"), ("result", "E051 map labels")]
     canvas = Image.new("RGB", (1260, 241), "#152023")
     draw = ImageDraw.Draw(canvas)
     for i, (kind, label) in enumerate(kinds):
@@ -172,11 +192,17 @@ def preview(out, image_refine):
 def main(out, reference):
     run = json.loads((out / "run.json").read_text())
     image_refine = run.get("image_refine", False)
-    scores = evaluate(out, json.loads(reference.read_text()), run["test"], image_refine)
+    compare_previous = (out / f"prev3d_id_{run['test'][0]}").is_file()
+    annotations = json.loads(reference.read_text())
+    scores = evaluate(out, annotations, run["test"], image_refine, compare_previous)
     (out / "metrics.json").write_text(json.dumps(scores, indent=2) + "\n")
-    data = {"frames": run["test"], "mean": scores["mean"]}
-    (out / "index.html").write_text(PAGE.replace("__REPORT__", json.dumps(data)), encoding="utf-8")
-    preview(out, image_refine)
+    data = {"frames": run["test"], "mean": scores["mean"],
+            "reference_on_all_frames": compare_previous and set(annotations) == set(run["test"])}
+    page = (PAGE.replace("__REPORT__", json.dumps(data))
+            .replace("__TRAIN_VIEWS__", str(len(run["fit"])))
+            .replace("__REFERENCE_VIEWS__", str(len(annotations))))
+    (out / "index.html").write_text(page, encoding="utf-8")
+    preview(out, image_refine, compare_previous)
     print(json.dumps(scores["mean"]))
 
 
