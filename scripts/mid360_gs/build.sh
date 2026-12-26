@@ -1,0 +1,17 @@
+#!/bin/bash
+set -e
+source "$HOME/remotecode-bit/slam-deploy/mid360_gs/env.sh"
+flags=(-std=c++17 -msse4.2 -O1 -fmax-errors=3 -I"$inc" -I"$inc/eigen3" -I"$inc/opencv4" -I"$inc/pcl-1.12" -I"$inc/x86_64-linux-gnu")
+link=(-Wl,--allow-shlib-undefined -L"$l" -L"$lm" -L"$d/libtorch/lib" -L"$e/lib" -L"$d/sophbuild" -lopencv_core -lopencv_imgcodecs -lopencv_imgproc -lglog -lpthread)
+if [[ $1 == lm ]]; then
+    "$cc" "${flags[@]}" -I"$r/lightning-lm/src" -I"$r/lightning-lm/thirdparty" -c lm.cc -o lm.o
+    "$cc" lm.o -o lm -Wl,--no-as-needed -L"$lm" -llightning.gs3d "${link[@]}" -lfmt -lyaml-cpp -ltorch -ltorch_cpu -ltorch_cuda -lc10 -lc10_cuda
+else
+    src=$lic/src/Gaussian-LIC/src
+    flags+=(-I"$inc/python3.10" -I"$e/targets/x86_64-linux/include/cccl" -O0)
+    link+=(-lpython3.10 -lroslib)
+    objs=$lic/build/Gaussian-LIC/CMakeFiles/gs_mapping.dir/src
+    sed -n '/^void mapping(/,/^}/p' "$src/mapping.cpp" > official_mapping.inc
+    "$cc" "${flags[@]}" -I"$src" -I"$d/libtorch/include" -I"$d/libtorch/include/torch/csrc/api/include" -I"$e/targets/x86_64-linux/include" -DUSE_TENSORRT_DEPTH_COMPLETION=0 -c lic.cc -o lic.o
+    "$cc" lic.o $(find "$objs" -name '*.o' ! -name mapping.cpp.o) -o lic "${link[@]}" -ltorch -ltorch_cpu -ltorch_cuda -lc10 -lc10_cuda -lcudart -lcv_bridge -lyaml-cpp -lroscpp -lroscpp_serialization -lrostime -lrosconsole -lpcl_common -lboost_system -lboost_thread -ltf_conversions -leigen_conversions -lgomp
+fi
