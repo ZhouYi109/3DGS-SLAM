@@ -43,3 +43,29 @@ four-view inference, test time includes test pose inference where applicable,
 rendering, scoring and output, and the total wall includes model load and scene
 serialization. Use a fresh output directory for a new wall-time benchmark.
 Existing completed submaps are reused when resuming a run.
+
+## Official demo on Naga
+
+Download `examples-png.zip` from the pinned base bundle locally, then upload
+it to the deployment root. The three commands below use the official CLI and
+all supplied images at its default resolution.
+
+```bash
+root="$HOME/remotecode-bit/InfiniSplat-v2"
+work="$root/runs/E041"
+source "$HOME/remotecode-bit/InstantGS-repro/activate.sh"
+export PYTHONPATH="$root/python:$root/upstream/InfiniSplat_v2/src:$root/da3/src"
+python -m zipfile -e "$root/examples-png.zip" "$work/sample"
+data="$work/sample/examples/data"
+python -m infinisplat --model "$root/weights" --images-dir "$data/dtu_provided/images" \
+  --cameras "$data/dtu_provided/cameras.npz" --output "$work/dtu_provided-518" --no-html
+python -m infinisplat --model "$root/weights" --images-dir "$data/hypersim_da3_pose/images" \
+  --pose-mode da3-pose --output "$work/hypersim_da3_pose-518" --no-html
+python -m infinisplat --model "$root/weights" --images-dir "$data/hypersim_provided/images" \
+  --cameras "$data/hypersim_provided/cameras.npz" --max-views 50 \
+  --output "$work/hypersim_provided-518" --no-html
+```
+
+Use a fresh output directory for each CLI run. See the
+[official examples](https://github.com/zju3dv/InfiniSplat/blob/8e8c2f33b7b2e01a77d47e73a8900bb9c86a9488/InfiniSplat_v2/examples/README.md)
+for scene provenance and the standalone viewer option.
