@@ -43,3 +43,31 @@ Use `bash ~/remotecode-bit/FlashSplat/run.sh E049-repeat --fastgs` to
 label the FastGS E038 map instead. It uses the same LM cameras, frame
 split, E047 masks, and timing protocol. The exported labels follow the
 FastGS PLY ordering for that run.
+
+## E050 parking-lot instance demo
+
+Place the four `parking_*` source files next to `benchmark.py` on Naga.
+The demo uses the E038 FastGS PLY and LM camera poses, the E049 labels
+for comparison, and the existing Gaussian Grouping MobileSAM weights.
+
+```bash
+root="$HOME/remotecode-bit/FlashSplat"
+source "$root/runtime.sh"
+python "$root/parking_demo.py" "$root/parking_prompts.json" \
+    "$root/runs/E050-repeat" --refine-image
+python "$root/parking_report.py" "$root/runs/E050-repeat" "$root/parking_reference.json"
+```
+
+The 13 prompted views vote into the map. The runner checks the E038
+split and renders six held-out views. The RGB edge refinement is
+prompted by the resulting projection and is evaluated as a separate
+image-space result. `labels.npy` stores the three-dimensional labels in PLY
+order, with 0 for other geometry, 1 for the gray SUV, and 2 for the dark SUV.
+The visible-object views apply a categorical mask to the corresponding
+FastGS RGB render.
+
+The report compares instance IoU and 3-pixel boundary F1 against hand-drawn
+polygons on three held-out views. It averages over the two vehicles and
+three frames. E049 groups are matched to the two vehicles using evidence
+from the 13 fitting views. Copy the output directory intact and open
+`index.html` locally.
