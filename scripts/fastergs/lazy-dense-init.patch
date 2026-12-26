@@ -1,0 +1,16 @@
+--- a/Trainer.py
++++ b/Trainer.py
+@@ -11,4 +11,3 @@
+ from Methods.FasterGS.Loss import FasterGSLoss
+ from Methods.FasterGS.utils import enable_expandable_segments, carve, GaussianPointCloud
+ from Optim.Samplers.DatasetSamplers import DatasetSampler
+-from Optim.point_cloud_utils import compute_dense_point_cloud
+@@ -114,6 +113,8 @@
+             initial_opacity=initial_opacity,
+         )
+         if self.USE_DENSE_INITIALIZATION:
++            from Optim.point_cloud_utils import compute_dense_point_cloud
++
+             # dense points are added with scales proportional to their camera distance
+             point_cloud, distances = compute_dense_point_cloud(dataset, load_in_workers=self.DATA.PRELOADING_LEVEL == 0)
+             dense_gaussians = GaussianPointCloud(point_cloud.positions, point_cloud.colors, scales=distances[:, None].repeat(1, 3), initial_scale_multiplier=0.0005, initial_opacity=0.5)
