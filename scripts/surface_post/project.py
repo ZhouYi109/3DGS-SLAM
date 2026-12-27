@@ -16,7 +16,7 @@ def load_rgb(names):
 
 
 @torch.no_grad()
-def project():
+def project(in_memory=False):
     out = path('E087')
     plan = json.loads((BASE/'protocol.json').read_text())
     names = plan['keyframes']
@@ -52,9 +52,11 @@ def project():
     end = clock()
     result = dict(input=len(p), keys=len(names), load_s=t1-t0, warm_s=start-t1,
                   project_s=stop-start, photo_s=end-stop, total_s=end-t0)
-    torch.save(dict(pred=pred.cpu().half(), photo=photo.cpu().half(), views=views.cpu(), k=k.cpu(),
-                    names=names, near=[near[min(j//3,len(near)-1)] for j in range(len(names))]),
-               out/'rays.pt')
+    packet = dict(pred=pred.half(), photo=photo.half(), views=views, k=k,
+                  names=names, near=[near[min(j//3,len(near)-1)] for j in range(len(names))])
+    if in_memory:
+        return packet,result
+    torch.save({key:v.cpu() if torch.is_tensor(v) else v for key,v in packet.items()},out/'rays.pt')
     result['with_cache_s'] = clock()-t0
     print(result)
     (out/'prepare.json').write_text(json.dumps(result,indent=2))
