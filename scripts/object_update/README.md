@@ -219,3 +219,54 @@ same ten layouts. The two edit CSVs count gains and losses relative to
 the stationary mask on identical rays. Although the background subset is
 fixed, other contributors can affect a ray's first hit. Report both
 net changes and losses on previously successful rays.
+
+## E234–E237 · Coupled first arrivals
+
+Use the E228 runtime, E230 labels and masks, E232 adaptive mask and both
+E232/E233 frozen offset files. Install `tum_coupling.py` alongside the
+updated `rearrangement_tum.py`. Each invocation needs a fresh output path.
+
+```bash
+runs=$root/ObjectUpdate/runs
+run_coupling() {
+    local id=$1
+    shift
+    { time python -u "$root/ObjectUpdate/tum_coupling.py" "$root" "$runs/$id" "$@" >"$runs/$id.log" 2>&1; } 2>"$runs/$id.wall"
+}
+run_coupling E234
+run_coupling E235 --reserve-phases 1
+run_coupling E236 --additive
+run_coupling E237 --paired
+```
+
+On the 84 calibration views, render original and randomly shifted objects
+(seed 23400). E234 vetoes proposed E232 removals if they jointly exhaust
+the optical thickness required at a mixed reference first hit. E235
+considers all foreground vertices, allowing the smallest contributions
+to spend the excess above log(2) on each mixed prefix. A single veto
+locks a vertex. Both controls keep the count fixed. The guard covers
+sampled training prefixes only.
+
+E236 keeps the entire stationary subset. Add the same number of foreground
+vertices as E232 added, using either the E232 additions, original visibility
+energy, or greedy marginal reduction of the remaining optical thickness
+deficit within 5% of a supported full-map first hit. The latter uses both
+foreground and background targets and all layers on each training ray.
+An extension by unchanged full-map vertices can only advance or preserve
+the first hit on a fixed ordered ray. This property does not cover color,
+expected depth or agreement with an independently captured edited scene.
+
+Read `summary.json` for original-view scores and timings. Sum CSV counts
+separately for each edit, region and method across E232.csv (removal and
+translation A) and E233.csv (translation B). The stationary control is
+the reference for gained/lost 5% hits and earlier/later depth changes.
+Missing crossings have infinite depth. The revealed region is a subset
+of all_known_static. Repeated layouts share cameras, so their ray counts
+are paired observations, not independent samples.
+
+E237 uses E232 adaptive as the primary reference and E230 stationary
+for the second_gained, second_lost and second_later columns. It checks
+the exact E236 union and coupled masks against both references. The
+anchored variant applies the same deficit selection to the adaptive
+subset instead of the stationary subset. Only the union is constructed
+to contain both references.
