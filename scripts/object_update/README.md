@@ -64,3 +64,26 @@ E076 estimates contact-band membership from annotated proposals and pose pairs. 
 - Static RGB scores are means of per-image scores. Timed single-method runs start after loading and warmup. Wall time includes the compression and static RGB test. It excludes original training, labels and the separate simulated-edit evaluation.
 - Synthetic edit PSNR compares a compressed edit to the corresponding uncompressed edit. The ROI comprises pixels changing by at least 15/255 in any channel between the original and edited uncompressed renders. Sum per-pixel mean RGB squared errors over all qualifying pixels before converting to dB. Real post-move RGB was not available.
 - To verify archived CSV and JSON, run `python audit_results.py /path/to/ObjectUpdate` where that folder contains `runs/E079` through `runs/E085`. No GPU or ML packages are needed. The audit recomputes `static.csv` and `edit.csv` and checks paired images, repeated runs, count and cost records, disjoint layout draws, and support recall.
+
+## E209–E210 · Choosing joint replay states from occlusion
+
+Use the same Naga environment and original E038 map. Both runs share the archived 166 test cameras. The 97 training cameras support eight movable labels, including the two archived car instances. The remaining labels come from compact E053 pseudo-instances. The resulting state experiments are simulated on a captured scene.
+
+```bash
+python rearrangement_witness.py .. runs/E209
+python rearrangement_shift.py .. runs/E209 runs/E210
+```
+
+Trace the ordered splat contributions on one pixel per 4×4 block, rotating the offset by view. Record a stationary Gaussian as historically visible when it makes an absolute contribution of at least 0.015 from two training cameras. A candidate witness pairs such a surface with the movable labels that contribute substantial opacity in front of it. Count only signatures of size two or three in the planner. Greedily select joint removal states that cover previously uncovered signatures. Random controls have three frozen seeds, the same catalog, four two-object states and four three-object states. The single control removes each label separately. The original-only control uses no additional states. Each method ranks splats with the same per-state squared visible weights and the same bound on original-view contribution removed. Outputs retain 50% or 75% of the original splats. All retention masks are saved before scoring.
+
+Evaluate 12 withheld sets of moved labels on 166 fixed cameras. E209 removes the selected labels. E210 translates them in the dominant plane of the training camera positions. E210 reads the masks frozen by E209 and never re-ranks or re-optimizes them. Translations do not enforce collisions. Depth is the camera-space depth of the first Gaussian that pushes cumulative alpha above 0.5. Geometry scoring is limited to rays whose new first surface is deeper, stationary, and historically visible, using the uncompressed edited map as the visibility and depth reference. A joint-only ray cannot be recovered by any single-object replay within the stated depth band. The archived RGB metrics score the original physical arrangement against its actual photographs. Edited layouts have no real post-change RGB or depth ground truth in these runs.
+
+## E211 · Physical revisit of tabletop surfaces
+
+Use the existing ObChange archive and the prepared `objects/index.json` from `prepare_ob.py` with the local CPU environment. From the ObjectUpdate directory run:
+
+```powershell
+& ./.venv/Scripts/python.exe ../../Remote-Code/scripts/object_update/rearrangement_obchange.py . runs/E211
+```
+
+Use annotated initial tables with at least four distinct movable instances. Approximate the old scan with isotropic point splats and fit using the same five virtual directions for all arms. The two joint arms use the same number of two-object replay states. The real evaluation requires at least three of the initial objects to move more than 12 cm, with identities confirmed in their later visit. Four separate virtual views identify old surface points behind at least two moved objects. A later physical scan must contain a support point within 10 mm of each scored witness after normal-only alignment. Report 10 mm recall by retained old proxy points at a 50% retention ratio. Cases share rooms and some scans. This experiment evaluates the point-cloud geometry proxy and does not report RGB or full-map Gaussian metrics.
