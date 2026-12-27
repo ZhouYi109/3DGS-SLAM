@@ -17,7 +17,7 @@ def structure(x,y):
     return 1-(luminance*contrast).mean()
 
 
-def optimize(model,d,z,a,steps,mode,weight,disk,patch):
+def optimize(model,d,z,a,steps,mode,weight,disk,patch,bank=None):
     x,s,q = [model[key] for key in ('xyz','scale','quat')]
     delta = torch.zeros_like(x,requires_grad=True)
     logs = torch.zeros_like(s,requires_grad=True)
@@ -52,14 +52,7 @@ def optimize(model,d,z,a,steps,mode,weight,disk,patch):
                 thickness = torch.where(bound,size[:,2:].clamp_max(2*eps/9),size[:,2:])
                 size = torch.cat([tangent,thickness],1)
         return dict(xyz=pos,scale=size,quat=axes,opacity=opacity.sigmoid(),rgb=color.clamp(-.08,1.08))
-    for i in range(steps):
-        if i in (int(steps*.55),int(steps*.83)):
-            for group in optim.param_groups:
-                group['lr'] *= .36
-        idx = order[3*i:3*i+3]
-        gt = obs[idx]
-        args = unpack(),d['views'][idx],d['k'][None],gt.shape[2],gt.shape[1]
-        pred,alpha = log_moments(*args) if mode=='spread' else render(*args,.35)
+    def objective(pred,alpha,gt):
         target,conf = gt[...,3],gt[...,4]
         if mode=='spread':
             l = target.clamp_min(.35).log()-2
@@ -72,7 +65,28 @@ def optimize(model,d,z,a,steps,mode,weight,disk,patch):
         photo = (pred[...,:3]-gt[...,:3]).abs().mean()
         if patch:
             photo = (1-patch)*photo+patch*structure(pred[...,:3],gt[...,:3])
-        loss = photo+weight*(error*conf).mean()+.11*(1-alpha).mean()
+        return photo+weight*(error*conf).mean()+.11*(1-alpha).mean()
+    continuous = bank is not None and bank['continuous']
+    if continuous:
+        from exchange import refresh,coverage_loss
+    rounds = [] if bank is None else [int(steps*t) for t in (.36,.61)[:bank['rounds']]]
+    for i in range(steps):
+        if i in rounds:
+            from exchange import exchange
+            with torch.no_grad():
+                exchange(bank,unpack(),model,d,obs,objective,variables,optim,rounds.index(i))
+        if i in (int(steps*.55),int(steps*.83)):
+            for group in optim.param_groups:
+                group['lr'] *= .36
+        idx = order[3*i:3*i+3]
+        gt = obs[idx]
+        args = unpack(),d['views'][idx],d['k'][None],gt.shape[2],gt.shape[1]
+        if continuous and i in (0,int(steps*.36),int(steps*.61)):
+            refresh(bank,args[0])
+        pred,alpha = log_moments(*args) if mode=='spread' else render(*args,.35)
+        loss = objective(pred,alpha,gt)
+        if continuous and i%4==0:
+            loss = loss+4*bank['surface']*coverage_loss(bank,args[0])
         optim.zero_grad(set_to_none=True)
         loss.backward()
         optim.step()
@@ -80,7 +94,8 @@ def optimize(model,d,z,a,steps,mode,weight,disk,patch):
         return unpack()
 
 
-def main(exp,count,steps,mode,weight,iterations,visual,disk,patch,epsilon,grid,cold):
+def main(exp,count,steps,mode,weight,iterations,visual,disk,patch,epsilon,grid,cold,
+         rounds=0,fraction=.20,probe=.04,random=False,retention=1.,pricing='slope',surface=0.,continuous=False,footprint=False):
     start = clock()
     out = path(exp)
     if (out/'summary.json').exists():
@@ -108,14 +123,24 @@ def main(exp,count,steps,mode,weight,iterations,visual,disk,patch,epsilon,grid,c
     loaded = clock()
     z,a = evidence(d['pred'],None if visual else hits['depth'])
     fused = clock()
-    model,details = quantize(d,z,a,count,iterations)
+    bank = None
+    if rounds or continuous:
+        assert grid and mode=='spread' and 0<fraction<1 and .004<probe<1 and 0<retention<=1
+        assert not continuous or surface>0
+        bank = dict(points=hits['points'],epsilon=epsilon,rounds=rounds,
+                    fraction=fraction,probe=probe,random=random,retention=retention,pricing=pricing,
+                    surface=surface,continuous=continuous,footprint=footprint,history=[])
+    model,details = quantize(d,z,a,count,iterations,bank if rounds else None)
     if epsilon:
         details['anchored'] = (multiscale if grid else anchor)(model,hits['points'],epsilon)
     built = clock()
     print('init',exp,details,fused-loaded,built-fused,flush=True)
-    final = optimize(model,d,z,a,steps,mode,weight,disk,patch)
+    final = optimize(model,d,z,a,steps,mode,weight,disk,patch,bank)
     end = clock()
     assert all(torch.isfinite(v).all() for v in final.values())
+    if bank:
+        details['exchange'] = {k:v for k,v in bank.items() if k not in ('points','candidates','samples','neighbors')}
+        details['final_anchored'] = int(model['anchored'].sum())
     if epsilon:
         origin,n,eps = model['reference']
         shift = ((final['xyz']-origin)*n).sum(1).abs()
@@ -147,4 +172,13 @@ if __name__=='__main__':
     p.add_argument('--epsilon',type=float,default=0,help='local plane tolerance in metres')
     p.add_argument('--grid',action='store_true')
     p.add_argument('--cold',action='store_true',help='prepare input rays and scan projections in memory')
+    p.add_argument('--rounds',type=int,default=0,choices=[0,1,2])
+    p.add_argument('--fraction',type=float,default=.20)
+    p.add_argument('--probe',type=float,default=.04)
+    p.add_argument('--retention',type=float,default=1.)
+    p.add_argument('--pricing',choices=['slope','mass'],default='slope')
+    p.add_argument('--surface',type=float,default=0.)
+    p.add_argument('--continuous',action='store_true')
+    p.add_argument('--footprint',action='store_true')
+    p.add_argument('--random',action='store_true',help='random admission order control')
     main(**vars(p.parse_args()))

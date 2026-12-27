@@ -31,7 +31,7 @@ def evidence(pred,hits):
     return torch.cat(fields),a
 
 
-def rays(d,z,a,stride=4):
+def rays(d,z,a,stride=4,with_photo=False):
     b,h,w = z.shape
     t,v,u = torch.meshgrid(torch.arange(b,device=z.device),torch.arange(3,h-4,stride,device=z.device),
                            torch.arange(3,w-4,stride,device=z.device),indexing='ij')
@@ -43,7 +43,10 @@ def rays(d,z,a,stride=4):
     cam = torch.stack([(u+.5-k[0,2])*dist/k[0,0],(v+.5-k[1,2])*dist/k[1,1],dist],1)
     world = torch.bmm((cam-V[t,:3,3]).view(b,-1,3),V[:,:3,:3]).reshape(-1,3)
     ok = (dist>1)&(dist<105)&(a[t,v,u]>.78)
-    return world[ok],d['pred'][t[ok],v[ok],u[ok],:3].float().clamp(0,1),dist[ok,None]
+    result = world[ok],d['pred'][t[ok],v[ok],u[ok],:3].float().clamp(0,1),dist[ok,None]
+    if with_photo:
+        return (*result,d['photo'][t[ok],v[ok],u[ok]].float())
+    return result
 
 
 def nearest(x,centers,k):
@@ -67,8 +70,8 @@ def fit(x,c,w,g,centers,colors,radius):
 
 
 @torch.no_grad()
-def quantize(d,z,a,count,iterations):
-    x,c,dist = rays(d,z,a)
+def quantize(d,z,a,count,iterations,bank=None):
+    (x,c,dist,*photos) = rays(d,z,a,with_photo=bank is not None)
     # Preaggregate well below the camera footprint of most output splats.
     key,g = torch.unique(voxel(x,.032),return_inverse=True)
     m = len(key)
@@ -103,6 +106,18 @@ def quantize(d,z,a,count,iterations):
     scale = torch.cat([size,size,size*(1-.94*confidence)],1)
     model = dict(xyz=centers,rgb=rgb,scale=scale,quat=q,
                  opacity=(.68/(1+bad/(agree+1))).clamp(.01,.68))
+    if bank is not None:
+        # Preserve the original sampling and optimizer random stream.
+        generator = torch.Generator(device=x.device).manual_seed(932)
+        priority[idx] = 0
+        u = torch.empty_like(priority).exponential_(generator=generator)
+        pool = (priority/u).topk(min(len(sites)-count,bank['rounds']*count),sorted=False).indices
+        pool = pool[torch.randperm(len(pool),device=x.device,generator=generator)]
+        avg_photo = average(photos[0],weight,g,m)
+        footprint = average(dist,weight,g,m)[pool]*3/d['k'][0,0]
+        thickness = footprint*.06
+        bank['candidates'] = dict(xyz=sites[pool],rgb=avg_photo[pool],
+            quat=q[assignment[pool]],scale=torch.cat([footprint,footprint,thickness],1))
     return model,dict(rays=len(x),sites=m,mean_planarity=float(confidence.mean()))
 
 

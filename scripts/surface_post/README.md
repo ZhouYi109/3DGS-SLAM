@@ -92,3 +92,56 @@ For resolved sensor planes the fitted centre and the 3-sigma normal radius share
 plane_audit.py samples 100,000 held-out camera-visible-frustum returns before z-buffering and fits 32-neighbour planes. It checks the nearest centre with opacity over 0.1. extent_mm is the median absolute normal offset plus three projected standard deviations, evaluated jointly per probe. within50 requires both centre distance below 100 mm and normal extent below 50 mm. These tests do not establish uniformity along physical creases. Both audit scripts require the archived E119 and E120 controls.
 
 From the monorepo root, run `python scripts/surface_post/audit_cover.py ../remotecode-bit/SurfacePost` on the downloaded CSV and JSON archive to verify frame identities, means, and depth counts against E072 and write cover.csv.
+
+## Fixed-budget exchanges and continuous coverage
+
+Keep the same data, training poses, test protocol and environment. Use unused IDs for new runs. E153–E187 are exploratory controls for E149 and E150. Training uses 1100 steps. Only the frozen K-row map is rendered for evaluation. During ranking the temporary renderer can contain 2K rows. The two candidate sets are drawn without replacement from unselected surface samples. Each new row uses the same training planes as the initial map. New entries receive fresh Adam moments and retain the optimizer's global step.
+
+```bash
+opts="--weight .85 --disk --patch .18 --epsilon .025 --grid"
+run_map() { python run_cover.py "$@" $opts ; }
+run_map E153 150000 --rounds 2
+run_map E154 150000
+run_map E155 150000 --rounds 2 --random
+run_map E158 150000 --rounds 2 --retention .5
+run_map E159 150000 --rounds 2 --retention .5 --fraction .10
+joint="--rounds 2 --pricing mass"
+run_map E160 150000 $joint
+run_map E161 60000 $joint
+run_map E164 150000 $joint --surface .1
+run_map E165 60000 $joint --surface .1
+run_map E168 150000 $joint --surface .1 --continuous
+run_map E169 150000 --pricing mass --surface .1 --continuous
+run_map E170 60000 $joint --surface .1 --continuous
+full="$joint --cold --continuous"
+run_map E173 150000 $full --surface .1 --footprint
+run_map E174 60000 $full --surface .1 --footprint
+run_map E178 150000 $full --surface .1
+run_map E179 60000 $full --surface .1
+run_map E183 150000 $full --surface .02 --footprint
+run_map E184 60000 $full --surface .02 --footprint
+python test_exchange.py
+python plane_audit.py E156 E149 E153 E154 E155
+python cover_audit.py E157 E149 E153 E154 E155
+python plane_audit.py E162 E149 E150 E158 E159 E160 E161
+python cover_audit.py E163 E149 E150 E158 E159 E160 E161
+python plane_audit.py E166 E164 E165
+python cover_audit.py E167 E164 E165
+python plane_audit.py E171 E168 E169 E170
+python cover_audit.py E172 E168 E169 E170
+python plane_audit.py E175 E173 E174
+python cover_audit.py E176 E173 E174
+python footprint_audit.py E177 E149 E150 E153 E154 E155 E158 E159 E160 E161 E164 E165 E168 E169 E170 E173 E174
+python plane_audit.py E180 E178 E179
+python cover_audit.py E181 E178 E179
+python footprint_audit.py E182 E178 E179
+python plane_audit.py E185 E183 E184
+python cover_audit.py E186 E183 E184
+python footprint_audit.py E187 E183 E184
+```
+
+At 36% and 61% of training, alternate which half of the training views estimates marginal changes and which half evaluates the resulting batch. Both halves also take part in gradient optimization. Pricing by mass estimates eviction risk using the composited colour Jacobian in the probe render. The 1.16 multiplier spans the RGB clamp interval. This is a surrogate. Actual replacement changes occlusion and the objective includes other terms. Accept a proposed batch only if the complementary view loss plus the optional surface penalty decreases. Retry with up to two halvings. The random control randomizes admissions and retains the acceptance test, so its realized count can differ. The early random log's predicted gain was recorded before permuting candidates. Its measured losses and counts are valid.
+
+Training surface witnesses come from training scans exclusively. A point takes the best affinity among eight neighbours. The gap between best and runner-up estimates the loss of removing its owner. A better proposed match gets the improvement. With --continuous, the same penalty also enters one in four gradient steps at four times its coefficient on 4096 sampled witnesses. Neighbour lists refresh at initialization and at both scheduled exchanges even in the no-exchange control. With --footprint the positional affinity uses peak Gaussian response along the witness normal, computed in whitened local coordinates. Otherwise it uses centre distance and clipped opacity. Both include a common normal-extent penalty. These are approximate coverage measures.
+
+footprint_audit.py evaluates 33,727 held-out planes, using a separate float64 world covariance calculation and 32 neighbours. It measures whether any one Gaussian has peak opacity at least 0.5 on the plane normal and normal extent at most 25, 50 or 100 mm. This local test ignores occlusion by other surfaces. Always check the rendered depths and RGB as well. After downloading JSON and CSV files, verify the exchange archive from the repository root with `python scripts/surface_post/audit_cover.py ../remotecode-bit/SurfacePost --exchange`. The generated exchange.csv includes accepted exchange events, which can reuse the same slot in a later round.
