@@ -159,3 +159,37 @@ measure retention of the input map and its historically observed
 surfaces. The real RGB and Kinect-depth metrics in `original` measure
 the unedited map on the same cameras. `edits.csv` gives paired counts by
 camera, layout, and region. All masks refer to source vertex order.
+
+## E229–E231 · More instances and a matched allocation control
+
+Use the [E227 procedure](../flashsplat/README.md#e227-tum-desk-semantic-replay)
+again with `tum_desk_extra.json` and a fresh `FlashSplat/runs/E229`
+directory. Copy the 32 matching training depth frames under `anchor_depth/`.
+The nine prompt IDs in this file are local to the supplemental pass.
+`--expanded` assigns IDs 5 through 13 to new labels and preserves E227
+where both passes voted. The combined labels are saved under E230.
+
+With the E228 environment and both ObjectUpdate scripts installed, run
+
+```bash
+{ time python -u "$root/ObjectUpdate/rearrangement_tum.py" "$root" "$runs/E230" --expanded >"$runs/E230.log" 2>&1; } 2>"$runs/E230.wall"
+{ time python -u "$root/ObjectUpdate/tum_matched_control.py" "$root" "$runs/E230" "$runs/E231" >"$runs/E231.log" 2>&1; } 2>"$runs/E231.wall"
+```
+
+Five random held-out layouts and five replay controls are drawn first.
+The additional challenge layouts prioritize pairs contributing at least
+0.35 optical depth each in front of a sensor-supported stationary hit in
+training views. The first three qualifying pairs are tested directly,
+and the next two are tested with a third object. Layout IDs are bitsets.
+Only training views determine the pair ranking. A joint reveal must expose
+a known stationary hit that no single removal reaches within the depth
+band. `joint_reveal` counts camera-pixel-layout triples. `unique_joint`
+counts each camera-pixel once, taking the first qualifying layout with
+random layouts first. Consecutive cameras can see the same surface.
+
+E231 uses the exact stationary subset of the E230 component mask. It also
+fixes the number selected for every movable ID and replaces their
+selection with the highest original-view contribution energies in each
+ID. This paired geometry diagnostic uses the same offsets, layouts,
+cameras and sampling phases as E230. The first-hit reference remains
+the uncompressed, identically edited map.

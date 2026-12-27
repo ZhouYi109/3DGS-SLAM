@@ -73,44 +73,83 @@ def observed(scene, data, names, views, k, degree, assignment, protocol):
     return base, seen >= MIN_VIEWS
 
 
-def collect(scene, names, views, k, degree, assignment, known, base, replay):
+def expanded_layouts(scene, names, views, k, degree, assignment, known, bits):
+    """Rank occluder pairs on training rays, reserving separate random layouts."""
+    pairs = list(itertools.combinations(bits, 2))
+    counts = torch.zeros((len(bits), len(bits)), device=assignment.device)
+    for index, name in enumerate(names):
+        stack = stack_for(scene, views[name], k, degree, index%16, assignment)
+        ref, anchor = stack.arrival(sum(bits))
+        valid = (anchor >= 0) & known[anchor]
+        front = (stack.bits > 0) & (stack.depth < (ref-gap(ref))[stack.ray])
+        layers = ref.new_zeros((len(bits), len(ref)))
+        slot = stack.bits[front].float().log2().long()
+        layers.index_put_((slot, stack.ray[front]), -stack.log_trans[front], accumulate=True)
+        opaque = ((layers >= .35) & valid).float()
+        counts += opaque @ opaque.T
+    matrix = counts.cpu().numpy()
+    support = {a+b: int(matrix[bits.index(a), bits.index(b)]) for a, b in pairs}
+    rng = np.random.default_rng(22900)
+    random_test, replay = [], []
+    for size, count in ((2, 3), (3, 2)):
+        options = rng.permutation([sum(item) for item in itertools.combinations(bits, size)])
+        random_test.extend(map(int, options[:count]))
+        replay.extend(map(int, options[count:2*count]))
+    focused = []
+    for pair in sorted(support, key=support.get, reverse=True):
+        if not support[pair]:
+            break
+        if len(focused) < 3:
+            if pair not in random_test + replay:
+                focused.append(pair)
+        else:
+            choices = [pair+bit for bit in bits if not pair & bit and
+                       pair+bit not in focused+random_test+replay]
+            focused.append(int(rng.choice(choices)))
+        if len(focused) == 5:
+            break
+    return replay, random_test, focused, support
+
+
+def collect(scene, names, views, k, degree, assignment, known, base, replay, bits=BITS):
+    cleared = sum(bits)
     groups = defaultdict(list)
-    energy = {state: torch.zeros_like(base) for state in (ALL, *replay)}
+    energy = {state: torch.zeros_like(base) for state in (cleared, *replay)}
     for index, name in enumerate(names):
         stack = stack_for(scene, views[name], k, degree, index%16, assignment)
         original, _ = stack.arrival(0)
-        for state in (0, ALL, *replay):
+        for state in (0, cleared, *replay):
             ref, anchor = stack.arrival(state)
             valid = (anchor >= 0) & known[anchor]
             if state:
                 stack.energy(state, energy[state])
                 valid &= (original < ref-gap(ref)) & (assignment[anchor] == 0)
-            block = calibration_rows(stack, state, ref, valid, limit=MAX_RAYS if state != ALL else 4*MAX_RAYS)
+            block = calibration_rows(stack, state, ref, valid, limit=MAX_RAYS if state != cleared else 4*MAX_RAYS)
             if block is not None:
                 groups[state].append(block)
-        before, step = stack.blend(ALL)
+        before, step = stack.blend(cleared)
         for key, threshold in enumerate(PARTIAL_DEPTHS, 3):
             ref, anchor = stack.crossing(before, step, -threshold)
             valid = (anchor >= 0) & known[anchor] & (original < ref-gap(ref))
-            block = calibration_rows(stack, ALL, ref, valid, limit=4*MAX_RAYS)
+            block = calibration_rows(stack, cleared, ref, valid, limit=4*MAX_RAYS)
             if block is not None:
                 groups[-key].append(block)
-        for key, block in component_profiles(stack, known, BITS).items():
+        for key, block in component_profiles(stack, known, bits).items():
             groups[-key].append(block)
-    stationary_rank = torch.maximum(base, energy[ALL])
+    stationary_rank = torch.maximum(base, energy[cleared])
     replay_rank = torch.stack([base, *(energy[state] for state in replay)]).amax(0)
     return stationary_rank, replay_rank, groups
 
 
-def select(base, stationary_rank, replay_rank, groups, replay):
+def select(base, stationary_rank, replay_rank, groups, replay, cleared=ALL):
     count = int(len(base)*RATIO)
     masks = {'static': torch.zeros_like(base, dtype=torch.bool)}
     masks['static'][base.topk(count).indices] = True
     stats = {}
     plan = {
         'replay': [0, *replay],
-        'stationary': [0, ALL, *(-key for key in PROFILE_TARGETS)],
-        'components': [0, ALL, *(-key for key in PROFILE_TARGETS | COMPONENT_TARGETS)],
+        'stationary': [0, cleared, *(-key for key in PROFILE_TARGETS)],
+        'components': [0, cleared, *(-key for key in PROFILE_TARGETS | COMPONENT_TARGETS)],
     }
     targets = {-key: value for key, value in (PROFILE_TARGETS | COMPONENT_TARGETS).items()}
     weights = {-key: value for key, value in COMPONENT_WEIGHTS.items()}
@@ -160,7 +199,7 @@ def score_original(scene, data, names, views, k, degree, masks, protocol):
     return results
 
 
-def edited_rows(scene, views, k, degree, names, assignment, known, masks, states, offsets):
+def edited_rows(scene, views, k, degree, names, assignment, known, masks, states, offsets, bits=BITS):
     shifted = {state: pose(scene, assignment, state, offsets) for state in states}
     rows = []
     for index, name in enumerate(names):
@@ -169,7 +208,8 @@ def edited_rows(scene, views, k, degree, names, assignment, known, masks, states
         start_depth, _ = original.arrival(0)
         initial = start_depth.new_full((640*480,), torch.inf)
         initial[original.pixel] = start_depth
-        singles = torch.stack([original.arrival(state)[0] for state in BITS])
+        singles = torch.stack([original.arrival(state)[0] for state in bits])
+        counted = torch.zeros_like(start_depth, dtype=torch.bool)
         for state in states:
             moved = stack_for(shifted[state], views[name], k, degree, phase, assignment)
             for stack, removed, edit in ((original, state, 'removed'), (moved, 0, 'translated')):
@@ -179,7 +219,10 @@ def edited_rows(scene, views, k, degree, names, assignment, known, masks, states
                 reveal = valid & (component == 0) & (initial[stack.pixel] < ref-gap(ref))
                 regions = {'revealed_static': reveal}
                 if edit == 'removed':
-                    regions['joint_reveal'] = reveal & ~((singles-ref).abs() <= gap(ref)).any(0)
+                    joint = reveal & ~((singles-ref).abs() <= gap(ref)).any(0)
+                    regions['joint_reveal'] = joint
+                    regions['unique_joint'] = joint & ~counted
+                    counted |= joint
                 else:
                     regions['moved_object'] = valid & ((component & state) != 0)
                 for method, keep in masks.items():
@@ -195,7 +238,7 @@ def edited_rows(scene, views, k, degree, names, assignment, known, masks, states
 
 
 @torch.no_grad()
-def main(root, out):
+def main(root, out, expanded=False):
     start = clock()
     torch.set_num_threads(2)
     data = root/'datasets/tum/E226'
@@ -209,32 +252,46 @@ def main(root, out):
     scene, degree = load_cloud(model)
     labels = np.load(root/'FlashSplat/runs/E227/labels.npy')
     assert len(labels) == len(scene['means']) and set(labels) == set(range(5))
-    table = scene['means'].new_tensor([0, *BITS], dtype=torch.long)
+    if expanded:
+        extra = np.load(root/'FlashSplat/runs/E229/labels.npy')
+        assert labels.shape == extra.shape and set(extra) == set(range(10))
+        labels = np.where(labels > 0, labels, np.where(extra > 0, extra+4, 0))
+    bits = [1 << i for i in range(int(labels.max()))]
+    table = scene['means'].new_tensor([0, *bits], dtype=torch.long)
     assignment = table[torch.as_tensor(labels, device=table.device, dtype=torch.long)]
-    replay, heldout = layouts()
     base, known = observed(scene, data, calib, views, k, degree, assignment, protocol)
+    replay, random_test = layouts()
+    focused, support = [], {}
+    if expanded:
+        replay, random_test, focused, support = expanded_layouts(
+            scene, calib, views, k, degree, assignment, known, bits)
+    heldout = random_test+focused
+    assert not set(replay) & set(heldout) and len(heldout) == len(set(heldout))
     print('Calibration', len(calib), 'sensor-confirmed', int(known.sum()), 'replay', replay, 'holdout', heldout, flush=True)
-    stationary_rank, replay_rank, groups = collect(scene, calib, views, k, degree, assignment, known, base, replay)
+    stationary_rank, replay_rank, groups = collect(scene, calib, views, k, degree, assignment, known, base, replay, bits)
     fit_data_s = clock()-start
-    masks, stats = select(base, stationary_rank, replay_rank, groups, replay)
+    masks, stats = select(base, stationary_rank, replay_rank, groups, replay, sum(bits))
     out.mkdir(parents=True, exist_ok=False)
     torch.save({method: keep.cpu() for method, keep in masks.items()}, out/'masks.pt')
-    offsets = scene['means'].new_zeros((ALL+1, 3))
+    np.save(out/'labels.npy', labels)
+    offsets = scene['means'].new_zeros((sum(bits)+1, 3))
     rng = np.random.default_rng(22801)
-    angles = rng.uniform(-np.pi, np.pi, len(BITS))
-    lengths = rng.uniform(.2, .45, len(BITS))
-    offsets[BITS, :2] = offsets.new_tensor(lengths[:, None]*np.column_stack((np.cos(angles), np.sin(angles))))
+    angles = rng.uniform(-np.pi, np.pi, len(bits))
+    lengths = rng.uniform(.2, .45, len(bits))
+    offsets[bits, :2] = offsets.new_tensor(lengths[:, None]*np.column_stack((np.cos(angles), np.sin(angles))))
     original = score_original(scene, data, test, views, k, degree, masks, protocol)
     print('Original', original, flush=True)
     edit_start = clock()
-    rows = edited_rows(scene, views, k, degree, test, assignment, known, masks, heldout, offsets)
+    rows = edited_rows(scene, views, k, degree, test, assignment, known, masks, heldout, offsets, bits)
     write(out/'edits.csv', rows)
     by_region = defaultdict(lambda: dict(hits=0, rays=0, finite=0))
     for row in rows:
         total = by_region[f"{row['method']}/{row['edit']}/{row['region']}"]
         for field in total:
             total[field] += row[field]
-    info = dict(calibration=calib, test=test, replay=replay, heldout=heldout, offsets_m=offsets[BITS].tolist(),
+    info = dict(calibration=calib, test=test, replay=replay, heldout=heldout, offsets_m=offsets[bits].tolist(),
+                random_test=random_test, focused=focused, training_pair_support=support,
+                label_counts=np.bincount(labels).tolist(),
                 sensor_confirmed=int(known.sum()), fit_data_s=fit_data_s, selection=stats, original=original,
                 edits=dict(by_region), edit_s=clock()-edit_start, wall_s=clock()-start)
     (out/'summary.json').write_text(json.dumps(info, indent=2, allow_nan=False)+'\n')
@@ -244,5 +301,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--expanded', action='store_true')
     args = parser.parse_args()
-    main(args.root, args.output)
+    main(args.root, args.output, args.expanded)
