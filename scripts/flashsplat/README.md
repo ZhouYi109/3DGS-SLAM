@@ -148,3 +148,44 @@ label background regions. The export keeps the E052 labels for the two
 refined SUVs. `ids/` saves one uint16 instance map per camera, and both
 NumPy arrays use original PLY row order. The offline page uses
 `sequence.mp4`, `heldout.mp4`, and `poster.jpg` from its directory.
+
+## E227 TUM desk semantic replay
+
+Start with the [E226 TUM dataset package](../mid360_gs/README_tum_rgbd.md) and
+the FastGS 30,000-step PLY. For the 24 filenames in
+`tum_desk_prompts.json`, use `manifest.csv` to copy each matched, registered
+Kinect depth PNG into `E226/anchor_depth/` under the corresponding frame
+filename. Prepare these copies locally before uploading. The other inputs
+are the existing MobileSAM weights and dependencies from GaussianGrouping
+and the existing gsplat runtime.
+
+```bash
+root="$HOME/remotecode-bit"
+flash="$root/FlashSplat"
+source "$root/FastGS/runtime.sh"
+export PYTHONPATH="$root/InstantGS-repro/src:$root/InfiniSplat-v2/python:$root/GaussianGrouping/python:$root/ObjectUpdate:$root/slam-deploy/mid360_gs:$PYTHONPATH"
+export TORCH_EXTENSIONS_DIR="$root/InfiniSplat-v2/torch_extensions"
+python "$flash/tum_semantic_demo.py" "$root" "$root/datasets/tum/E226" \
+    "$root/FastGS/runs/E226/point_cloud/iteration_30000/point_cloud.ply" \
+    "$flash/tum_desk_prompts.json" "$flash/runs/E227"
+cp "$flash/tum_semantic_viewer.html" "$flash/runs/E227/index.html"
+```
+
+Copy the two source files and the prompt JSON into `FlashSplat/` before
+running and choose a fresh output directory for a repeat. Open
+`index.html` from the exported directory. The four object names and boxes
+are supplied by the prompt file. Training mask votes use rendered front
+depth, registered training depth when consistent, and each contributing
+Gaussian's alpha times the preceding transmittance. At least two
+supporting views are required. The 72 test RGB images are exported as
+references for visual comparison after assignment.
+
+`labels.npy` follows source PLY vertex order and uses 0 for unassigned
+Gaussians. `instance_evidence.npz` stores positive weight, total local
+weight, and view support. Each PLY in `assets/` uses local coordinates
+centered on the origin stored in `summary.json`, with the map's axis
+orientation. The page shows precomputed renders from the full map, the
+selected object subset, or its complement.
+`replay.js` bundles the pick masks and binary PLY payloads so downloads
+also work when opened as a local file. Regions with insufficient surface
+observation may remain visible as gaps after hiding an instance.
