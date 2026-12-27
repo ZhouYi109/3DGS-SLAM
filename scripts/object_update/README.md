@@ -193,3 +193,29 @@ selection with the highest original-view contribution energies in each
 ID. This paired geometry diagnostic uses the same offsets, layouts,
 cameras and sampling phases as E230. The first-hit reference remains
 the uncompressed, identically edited map.
+
+## E232–E233 · Foreground allocation with a frozen background
+
+Install `tum_allocate.py` alongside the updated `rearrangement_tum.py`.
+Use the E228 runtime and E230 outputs, including the original E230 masks.
+
+```bash
+{ time python -u "$root/ObjectUpdate/tum_allocate.py" "$root" "$runs/E230" "$runs/E232" >"$runs/E232.log" 2>&1; } 2>"$runs/E232.wall"
+{ time python -u "$root/ObjectUpdate/tum_allocate.py" "$root" "$runs/E230" "$runs/E233" --verify "$runs/E232" --seed 23301 >"$runs/E233.log" 2>&1; } 2>"$runs/E233.wall"
+```
+
+Both treatments start from the E230 stationary mask and preserve its
+entire background vertex subset. Using only calibration cameras, compute
+each object's optical depth deficits and rank exchanges by the reduction
+in those deficits. The fixed treatment selects within the original
+per-instance quotas. The adaptive treatment selects across all movable
+vertices at the same total count. Both enforce a cap of 1.1 times the
+minimum discarded original-view visibility energy at this count. Only
+exchanges lowering the exact aggregate training deficit are accepted.
+
+E232 records the three masks and the original-view RGB-D metrics. E233
+reuses these masks and draws fresh XY translations of 20–45 cm for the
+same ten layouts. The two edit CSVs count gains and losses relative to
+the stationary mask on identical rays. Although the background subset is
+fixed, other contributors can affect a ray's first hit. Report both
+net changes and losses on previously successful rays.

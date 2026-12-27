@@ -199,7 +199,8 @@ def score_original(scene, data, names, views, k, degree, masks, protocol):
     return results
 
 
-def edited_rows(scene, views, k, degree, names, assignment, known, masks, states, offsets, bits=BITS):
+def edited_rows(scene, views, k, degree, names, assignment, known, masks, states, offsets, bits=BITS,
+                baseline=None, translations_only=False):
     shifted = {state: pose(scene, assignment, state, offsets) for state in states}
     rows = []
     for index, name in enumerate(names):
@@ -208,11 +209,14 @@ def edited_rows(scene, views, k, degree, names, assignment, known, masks, states
         start_depth, _ = original.arrival(0)
         initial = start_depth.new_full((640*480,), torch.inf)
         initial[original.pixel] = start_depth
-        singles = torch.stack([original.arrival(state)[0] for state in bits])
+        if not translations_only:
+            singles = torch.stack([original.arrival(state)[0] for state in bits])
         counted = torch.zeros_like(start_depth, dtype=torch.bool)
         for state in states:
             moved = stack_for(shifted[state], views[name], k, degree, phase, assignment)
             for stack, removed, edit in ((original, state, 'removed'), (moved, 0, 'translated')):
+                if translations_only and edit == 'removed':
+                    continue
                 ref, anchor = stack.arrival(removed)
                 valid = (anchor >= 0) & known[anchor]
                 component = assignment[anchor]
@@ -225,15 +229,23 @@ def edited_rows(scene, views, k, degree, names, assignment, known, masks, states
                     counted |= joint
                 else:
                     regions['moved_object'] = valid & ((component & state) != 0)
+                if baseline is not None:
+                    baseline_depth, _ = stack.arrival(removed, masks[baseline])
+                    baseline_hits = (baseline_depth-ref).abs()/ref <= .05
                 for method, keep in masks.items():
                     pred, _ = stack.arrival(removed, keep)
                     for region, select in regions.items():
                         if not select.any():
                             continue
                         error = (pred[select]-ref[select]).abs()/ref[select]
-                        rows.append(dict(frame=name, edit=edit, layout=state, region=region,
-                                         method=method, rays=len(error), hits=int((error <= .05).sum()),
-                                         finite=int(torch.isfinite(error).sum())))
+                        hit = error <= .05
+                        row = dict(frame=name, edit=edit, layout=state, region=region,
+                                   method=method, rays=len(error), hits=int(hit.sum()),
+                                   finite=int(torch.isfinite(error).sum()))
+                        if baseline is not None:
+                            prior = baseline_hits[select]
+                            row.update(gained=int((hit & ~prior).sum()), lost=int((~hit & prior).sum()))
+                        rows.append(row)
     return rows
 
 
