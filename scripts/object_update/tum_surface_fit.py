@@ -193,7 +193,8 @@ COLUMNS = ('rays', 'ref_hits', 'e239_hits', 'hits', 'gained', 'lost', 'worse', '
            'early_worse', 'repaired', 'new_worse', 'lost_vs_e239', 'missing', 'max_excess_mm')
 
 
-def evaluate(scene, variants, ref, keep, assignment, known, info, offsets, mode, views, k, degree):
+def evaluate(scene, variants, ref, keep, assignment, known, info, offsets, mode, views, k, degree,
+             candidate_masks=None):
     states = info['heldout']
     removed = mode == 'removed'
     layouts = {state: {key: pose(cloud, assignment, state, offsets)
@@ -218,7 +219,7 @@ def evaluate(scene, variants, ref, keep, assignment, known, info, offsets, mode,
             hit0, hit1 = error0/truth <= .05, error1/truth <= .05
             for key in variants:
                 new = stacks[key]
-                predicted, _ = new.arrival(hide, keep)
+                predicted, _ = new.arrival(hide, keep if candidate_masks is None else candidate_masks[key])
                 # Pixel support and depth ordering may change after refitting.
                 dense = predicted.new_full((640*480,), torch.inf)
                 dense[new.pixel] = predicted

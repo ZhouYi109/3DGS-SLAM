@@ -377,3 +377,52 @@ it restores the matched removals exactly in a temporary control and
 checks a relaxed footprint bound for the 460 adjustable neighbors.
 It never changes or selects the fitted maps. Its per-ray data are
 held-out evidence and must stay outside the training pipeline.
+
+## E246–E250 · Score substitutions before selecting removals
+
+Install `tum_replace.py` and the updated `tum_surface_fit.py` alongside the
+E243 scripts. Start from E232 adaptive, with E230 labels and calibration.
+E239 and E242 are frozen controls read after the maps are written.
+Using the E228 runtime, assign each invocation an unused output directory.
+
+```bash
+runs=$root/ObjectUpdate/runs
+run_replacement() {
+    local id=$1
+    shift
+    { time python -u "$root/ObjectUpdate/tum_replace.py" "$root" "$runs/$id" "$@" >"$runs/$id.log" 2>&1; } 2>"$runs/$id.wall"
+}
+run_replacement E246
+run_replacement E247 --timing 3
+run_replacement E248 --dense
+run_replacement E249 --strict
+run_replacement E250 --margin
+```
+
+Screen directed same-instance neighbors using depth-normal agreement,
+point-to-plane distance and scale support. Fit each candidate on 12
+calibration cameras using samples on both ellipses. Reproject the fitted
+ellipse to measure the residual against the original pair. A greedy
+matching prevents a Gaussian serving in two exchanges. Spend released
+slots on foreground hits from the 84 training views and displaced layouts.
+The default upper limit of 352 exchanges matches E239 for comparison.
+
+E246 compares the selected exchanges before and after fitting. E247
+repeats selection from disk and checks the chosen triplets without
+render evaluation. E248 also uses 640×480 foreground weight images with
+sampled ellipse coverage. It compares the joint update with an attenuated
+version on the same indices. E249 requires both endpoints to have zero
+sampled background exposure. E250 separately reprojects the shortlist
+of fitted recipients. On sampled training background rays it bounds the
+optical cost of each exchange before the earliest admissible depth and
+through the latest one. It checks the aggregate budget before accepting
+the list. These limits apply only to the training samples.
+
+For map-producing runs copy the summaries, four CSVs and maps.pt to the
+local run folder. Run `python scripts/object_update/audit_tum_surface.py "$runs/E246"`
+with the corresponding local path for each run. The maps.pt file also
+stores source indices for drop, receive, add and the local residual ratio.
+Use total_post_s for time from loading inputs through creating both
+candidate maps, excluding file export, interpreter startup and evaluation.
+The original E232 map is an existing input. Do not add per-arm totals
+when reporting one shared invocation.
