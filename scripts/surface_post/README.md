@@ -145,3 +145,19 @@ At 36% and 61% of training, alternate which half of the training views estimates
 Training surface witnesses come from training scans exclusively. A point takes the best affinity among eight neighbours. The gap between best and runner-up estimates the loss of removing its owner. A better proposed match gets the improvement. With --continuous, the same penalty also enters one in four gradient steps at four times its coefficient on 4096 sampled witnesses. Neighbour lists refresh at initialization and at both scheduled exchanges even in the no-exchange control. With --footprint the positional affinity uses peak Gaussian response along the witness normal, computed in whitened local coordinates. Otherwise it uses centre distance and clipped opacity. Both include a common normal-extent penalty. These are approximate coverage measures.
 
 footprint_audit.py evaluates 33,727 held-out planes, using a separate float64 world covariance calculation and 32 neighbours. It measures whether any one Gaussian has peak opacity at least 0.5 on the plane normal and normal extent at most 25, 50 or 100 mm. This local test ignores occlusion by other surfaces. Always check the rendered depths and RGB as well. After downloading JSON and CSV files, verify the exchange archive from the repository root with `python scripts/surface_post/audit_cover.py ../remotecode-bit/SurfacePost --exchange`. The generated exchange.csv includes accepted exchange events, which can reuse the same slot in a later round.
+
+## E188–E190 · Re-render audit of candidate edits to E069
+
+Use the same Naga environment. This audit reads the original E069 world tensor, E087 training cameras and photos, and the training-time FAST-LIVO2 scans. It uses no source membership and produces no new map.
+
+```bash
+python edit_trial.py E188 --pairs 3 --crops 2
+python edit_trial.py E189 --pairs 36 --crops 4
+python audit_edits.py runs/E189 runs/E190
+```
+
+Sample paired adjacent keyframes along the trajectory. The crops are 24 by 24 pixels and use the original pinhole focal length. Each crop must have at least four compatible in-frame LiDAR returns in the shared surface interval. Local reference depths use the camera z coordinate of the selected return. The interval half-width is 0.04 m plus 2.5% of depth. The existing submap depth is used to gate questionable returns. This protocol selects nearby, mutually visible regions with reliable training observations. It is not a scene-wide sampling protocol.
+
+Propose deletions and pair merges in front of, within, and behind the interval. A pair merge keeps one shape and centre and changes its peak opacity and colour. The prescribed edit is identical across estimators. Compute the derivative of local RGB residual, log-depth spread, and negative log surface-hit mass using one common sorted-opacity calculation. Compare with total composited contribution and an unoccluded maximum opacity footprint on the interval. For reference, re-render both the original and edited crop with gsplat. To recover the in-band compositing weight, subtract accumulated alpha through the lower depth bound from accumulated alpha through the upper bound. The second camera contributes only to verification. The 992 evaluation views are untouched.
+
+The audit reports correlations for edit deltas above 1e-5, resamples entire frame pairs for uncertainty, and independently checks the lowest-scored quarter on every eligible proposal, including edits with no measurable validation effect. The joint ranking takes the worse of the RGB and interval ranks. Its outcome is exploratory. The timings exclude SLAM, initial map construction, and CUDA import. The diagnostic has no 60k or 150k map to evaluate.
