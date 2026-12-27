@@ -125,3 +125,37 @@ For the point-cloud proxy, run the following from ObjectUpdate with the existing
 ```
 
 E214 is the same calculation without the stationary-only arm. Trace depth constraints and 4, 7, and 10 mm against physical points measured in the later scan. The 25% and 50% budgets refer to old point proxies, and physical revisits are never used to fit their retention masks. Report RGB timings only for the GPU experiments. Report the wall time of the full multi-arm script separately from the estimated single-arm time.
+
+## E228 · Component optical depth on TUM RGB-D
+
+Use the E226 Freiburg1 desk package, the FastGS 30,000-step PLY and the
+four instance labels from E227. From the E226 training list take every
+sixth frame, beginning with the first. Use `manifest.csv` to copy its 84
+registered Kinect depth PNGs locally from the original dataset into
+`replay_train_depth/` under the matching E226 frame names. Upload that
+directory to the existing E226 directory. The E226 test split and depth
+files are used for scoring only.
+
+Copy `rearrangement_tum.py` into the existing `ObjectUpdate/` directory.
+
+```bash
+root="$HOME/remotecode-bit"
+source "$root/FastGS/runtime.sh"
+export PYTHONPATH="$root/InstantGS-repro/src:$root/InfiniSplat-v2/python:$root/ObjectUpdate:$root/FlashSplat:$root/slam-deploy/mid360_gs:$PYTHONPATH"
+export TORCH_EXTENSIONS_DIR="$root/InfiniSplat-v2/torch_extensions"
+runs="$root/ObjectUpdate/runs"
+{ time python -u "$root/ObjectUpdate/rearrangement_tum.py" "$root" "$runs/E228" >"$runs/E228.log" 2>&1; } 2>"$runs/E228.wall"
+```
+
+The static energy baseline, disjoint joint-removal replay, stationary
+multi-threshold ablation, and component method retain 50% of the same
+map. The three constraint-based arms use the same static visibility
+energy loss cap. A Gaussian is eligible as a geometry witness if its
+rendered contribution aligns with Kinect depth in at least two training
+views. The evaluation uses five held-out pairs or triples for removal and
+translation under the same 72 camera views. Compare edited first-hit
+depth with the full map under the exact same edit. These edited metrics
+measure retention of the input map and its historically observed
+surfaces. The real RGB and Kinect-depth metrics in `original` measure
+the unedited map on the same cameras. `edits.csv` gives paired counts by
+camera, layout, and region. All masks refer to source vertex order.
