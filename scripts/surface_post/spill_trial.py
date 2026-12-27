@@ -118,8 +118,8 @@ def ray_samples(reference, lidar):
     return stripe, np.column_stack((y[chosen], x[chosen])), ranges[chosen], np.isin(chosen, same)
 
 
-def first_hit(meta, pixels, depth):
-    """Accumulate depth-stratified alpha on the selected rays in gsplat tile order."""
+def ray_weights(meta, pixels):
+    """Return front-to-back composited weights with integer ray and splat IDs."""
     ids = meta['flatten_ids'].long()
     offsets = meta['isect_offsets'].flatten().long()
     lengths = torch.diff(offsets, append=offsets.new_tensor([len(ids)]))
@@ -137,18 +137,27 @@ def first_hit(meta, pixels, depth):
     alpha = (meta['opacities'][0, g]*(-q).exp()).clamp_max(.999)
     valid = (q >= 0) & (alpha >= 1/255)
     ray, alpha, g = ray[valid], alpha[valid], g[valid]
-    hit = depth.new_zeros((len(y), 3))
     if not len(ray):
-        return hit
+        return ray, g, alpha
     logt = torch.log1p(-alpha)
     log_front = prefix(logt, ray)
-    z = meta['depths'][0, g]
+    alive = log_front+logt > math.log(.0001)
+    return ray, g, log_front.exp()*alpha*alive
+
+
+def hit_from_weights(z, ray, weight, depth):
+    hit = depth.new_zeros((len(depth), 3))
     band = .04 + .025*depth[ray]
     dz = z-depth[ray]
     layer = (dz >= -band).long()+(dz > band).long()
-    alive = log_front+logt > math.log(.0001)
-    hit.flatten().index_add_(0, ray*3+layer, log_front.exp()*alpha*alive)
+    hit.flatten().index_add_(0, ray*3+layer, weight)
     return hit
+
+
+def first_hit(meta, pixels, depth):
+    """Accumulate depth-stratified alpha on the selected rays in gsplat tile order."""
+    ray, g, weight = ray_weights(meta, pixels)
+    return hit_from_weights(meta['depths'][0, g], ray, weight, depth)
 
 
 class BoundaryView:

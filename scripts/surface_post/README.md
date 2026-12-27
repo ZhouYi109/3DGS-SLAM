@@ -222,3 +222,16 @@ Training boundary views are the three E052 development masks, all from the E038 
 The joint mode also checks sparse LiDAR rays. Accumulate sorted splat weights from the gsplat tile lists in front of, inside, and behind the depth band around each return. Check the sum against gsplat's output alpha before the experiment. Per view, limit increased front mass and lost in-band mass to 0.005. With `--edge-depth`, also check measured depth jumps within seven pixels when either ray lands within 18 cm of a donor surface point. The thresholds and statistics operate on candidate support and observations rather than semantic class names. Depth-jump rays are an occlusion proxy.
 
 The matched modes are unchanged geometry replay, omission of the mixed-ID groups, continuous spill verification, and joint spill/depth verification. A rejected batch is split recursively. An individual rejected edit is omitted. The audit-only modes render counterfactuals with one edit applied. They write `edits.csv` and optionally `depth-edits.csv`. Full modes record selected group IDs, render all 166 held-out RGB views, and write complete FastGS PLYs. The final implementation serializes all replay branches uniformly, including the geometry replay. The timing is for replay, verification, and PLY export from already available E201 proposals. It excludes the original map and semantic generation and E201 proposal construction.
+
+## E206–E207 · Projected rays and two-sided support
+
+Use the same environment and E201 replay archive. Copy `projected_edge_trial.py` and the shared `spill_trial.py`. The original 12 RGB fitting views and three training silhouettes stay fixed. The extended training scan scope contains those 12 and all other E038 training frames between 365 and 513. Test manifests and E204 geometry probes stay fixed.
+
+```bash
+python projected_edge_trial.py E206 --audit-only
+python projected_edge_trial.py E207
+```
+
+For each training camera, project its deskewed scan into the camera and gather the front-to-back contribution of each edit's donor group on the original map and of its proposed splat on the full geometry replay. Keep LiDAR pixels on which either contributes at least 0.01. Attach both measurements of a neighbouring depth jump if either endpoint is in that footprint. The ray range and alpha are checked in the original camera and the replacement map. A candidate has two-sided support when it has at least two camera positions with measured near and far endpoints, separated by at least 0.20 m. This coverage criterion uses measured depth discontinuities, a proxy for visible edges.
+
+Re-render each candidate independently at its selected pixels, retaining both added front mass and lost in-band mass. Full projected-ray checks constrain both general and near/far subsets. The edge-only contrast uses the stricter observation requirement and evaluates the near and far subsets only. Retained edits still pass the E201 RGB/depth, E204 continuous silhouette, and cumulative projected-ray checks. The 0.005 mass tolerance is unchanged. Each main result writes a complete FastGS PLY. The audit writes per-edit, per-view support and errors. The fit and test times include explicitly measured stages. Map construction, E201 proposal generation, and existing semantic training precede this replay.
