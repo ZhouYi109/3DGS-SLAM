@@ -140,7 +140,7 @@ def scan_view(name, data, original, replay, maps, count):
     return ScanView(name, view, k, center, found)
 
 
-def collect(names, data, root, views, k, edits, scenes):
+def collect(names, data, root, views, k, edits, scenes, audit=True):
     start = clock()
     cameras = paired_cameras(data, names, views, k)
     points = load_scans(data, root/'FAST-LIVO2/runs', set(names))
@@ -152,6 +152,8 @@ def collect(names, data, root, views, k, edits, scenes):
         result.append(scan_view(n, (z, views[n], k, lm[:3, 3]),
                                 edits.original, *scenes, len(edits.ids)))
     discovery = clock()-start
+    if not audit:
+        return result, [], dict(discovery_s=discovery, check_s=0.)
     counterfactual = []
     for group in edits.ids:
         g, _ = edits.make([group])
@@ -227,7 +229,7 @@ def status(j, stats, mode, selection):
     return 'batch_rejected'
 
 
-def run_mode(mode, edits, photos, silhouettes, bases, scopes, audited, out):
+def run_mode(mode, edits, photos, silhouettes, bases, scopes, audited, out, targets=TARGETS):
     start = clock()
     scans = scopes[mode]
     report = audited[mode]
@@ -246,7 +248,7 @@ def run_mode(mode, edits, photos, silhouettes, bases, scopes, audited, out):
                   hit_cap=engine.fit_checks>=engine.cap,
                   dispositions=counts, worst_projected=engine.final_worst,
                   reason_counts={key:list(counts.values()).count(key) for key in sorted(set(counts.values()))},
-                  targets={j:dict(reason=counts[j], **report[j]) for j in TARGETS})
+                  targets={j:dict(reason=counts[j], **report[j]) for j in targets})
     print(mode, {k:result[k] for k in ('count','removed','replay_export_s','reason_counts','targets')}, flush=True)
     return (scene, semantic), result
 
@@ -279,7 +281,7 @@ def gallery(path, raw):
 
 
 @torch.no_grad()
-def main(ref, out, audit_only):
+def main(ref, out, audit_only, modes=MODES):
     torch.set_num_threads(2)
     root = Path.home()/'remotecode-bit'
     out.mkdir(parents=True, exist_ok=True)
@@ -318,7 +320,7 @@ def main(ref, out, audit_only):
     scopes = {mode:first if mode == 'local_supported' else first+more for mode in MODES}
     audited = {mode:short if mode == 'local_supported' else wide for mode in MODES}
     variants, results = {}, {}
-    for mode in MODES:
+    for mode in modes:
         variants[mode], results[mode] = run_mode(mode, edits, photos, silhouettes, bases, scopes, audited, out)
     # The holdout scans and annotations are opened after all maps have been frozen.
     test_start = clock()
@@ -332,7 +334,7 @@ def main(ref, out, audit_only):
     lp = LPIPS().cuda().eval()
     test_setup = clock()-test_start
     pictures = {}
-    for mode in MODES:
+    for mode in modes:
         start = clock()
         scene, sem = variants[mode]
         metrics, pictures[mode] = evaluate(scene, sem, views, k, tests, data, lp, masks, planes, out, mode)
@@ -347,7 +349,8 @@ def main(ref, out, audit_only):
                       train_s=evidence_s+result['replay_export_s'],
                       total_s=loading+setup+evidence_s+result['replay_export_s']+test_setup+test_s)
         print('test', mode, metrics['PSNR'], metrics['holdout_depth_edges'], flush=True)
-    gallery(out/'comparison.jpg', pictures)
+    if len(modes) > 1:
+        gallery(out/'comparison.jpg', pictures)
     summary.update(results=results, fit_setup_s=setup, test_setup_s=test_setup,
                    test_frames=len(tests), plane_scans=plane_scans, wall_s=clock()-begin)
     (out/'summary.json').write_text(json.dumps(summary, indent=2, allow_nan=False))
@@ -358,5 +361,6 @@ if __name__ == '__main__':
     parser.add_argument('exp')
     parser.add_argument('--ref', type=Path, default=Path('runs/E201'))
     parser.add_argument('--audit-only', action='store_true')
+    parser.add_argument('--mode', choices=MODES)
     args = parser.parse_args()
-    main(args.ref, Path('runs')/args.exp, args.audit_only)
+    main(args.ref, Path('runs')/args.exp, args.audit_only, (args.mode,) if args.mode else MODES)

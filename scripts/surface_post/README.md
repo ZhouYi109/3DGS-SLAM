@@ -235,3 +235,16 @@ python projected_edge_trial.py E207
 For each training camera, project its deskewed scan into the camera and gather the front-to-back contribution of each edit's donor group on the original map and of its proposed splat on the full geometry replay. Keep LiDAR pixels on which either contributes at least 0.01. Attach both measurements of a neighbouring depth jump if either endpoint is in that footprint. The ray range and alpha are checked in the original camera and the replacement map. A candidate has two-sided support when it has at least two camera positions with measured near and far endpoints, separated by at least 0.20 m. This coverage criterion uses measured depth discontinuities, a proxy for visible edges.
 
 Re-render each candidate independently at its selected pixels, retaining both added front mass and lost in-band mass. Full projected-ray checks constrain both general and near/far subsets. The edge-only contrast uses the stricter observation requirement and evaluates the near and far subsets only. Retained edits still pass the E201 RGB/depth, E204 continuous silhouette, and cumulative projected-ray checks. The 0.005 mass tolerance is unchanged. Each main result writes a complete FastGS PLY. The audit writes per-edit, per-view support and errors. The fit and test times include explicitly measured stages. Map construction, E201 proposal generation, and existing semantic training precede this replay.
+
+## E208 · Local coplanar refits
+
+Keep the E207 run archive and the same input and software environment. Run the refit from SurfacePost.
+
+```bash
+python projected_edge_trial.py E207-edge-check --mode window_edges
+python edge_refit_trial.py E208
+```
+
+Reconsider the E207 parent edits that had two-sided support and exceeded the edge-ray loss tolerance. Back-project their candidate-specific training rays into the map frame and voxel-deduplicate the observations. Form disjoint nearby pairs only where both donors have a locally planar neighbourhood and their estimated tangent planes agree. For each pair, flatten the higher-weight donor's ellipsoid onto the supported tangent plane and transfer the combined opacity, colour coefficients, and semantic attributes. The two previously accepted edits enter the same replay alongside the new proposals.
+
+Recompute actual projected support for every replacement. Apply the same multi-view coverage rule, 0.005 near/far mass tolerance, RGB/depth fit, and silhouette checks as E207. The 166 test images and the E204 depth probes are scored after the replacement set has been fixed. `summary.json` gives original group IDs, donor IDs, dispositions, and measured stage durations. `window_edges.ply` contains the complete map. The proposal duration includes rebuilding the original candidates' projected footprints from the existing scans.
