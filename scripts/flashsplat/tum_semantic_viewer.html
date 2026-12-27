@@ -82,7 +82,7 @@ a.download{text-decoration:none;display:inline-block}
    </div>
   </aside>
  </div>
- <p class="caption">点击场景中的标记区域，或从列表选择物体。实例归属来自训练关键帧，浏览画面全部为留出视角。隐藏物体后，原本未被拍到的遮挡区域可能留空。</p>
+ <p class="caption">点击场景中的颜色，或从列表选择物体。页面只显示已标注的四个实例。“无掩码”指该留出视角没有投影出足够可信的实例像素。隐藏物体后，原本未被拍到的区域可能留空。</p>
 </main>
 <script src="replay.js"></script>
 <script>
@@ -148,17 +148,18 @@ function render() {
   if (mode === 'hide' && selected && visible(selected)) suffix = 'hidden-'+selected+'.jpg';
   const empty = mode === 'isolate' && selected && !visible(selected);
   $('message').hidden = !empty;
-  $('message').firstElementChild.textContent = '当前视角内没有该实例的可见像素';
+  $('message').firstElementChild.textContent = '当前视角的实例掩码未达到显示条件';
   $('scene').hidden = Boolean(empty);
   $('scene').src = asset(suffix);
   $('scene').alt = modeLabel[mode]+'，留出帧 '+frame.stem;
   $('scene').classList.toggle('pickable', mode === 'overlay' || mode === 'scene');
   $('labels').replaceChildren();
   if (mode === 'overlay') {
-    for (const item of data.objects.filter(x => (!selected || selected === x.id) && visible(x.id))) {
+    for (const item of data.objects.filter(x => visible(x.id))) {
       const layer = new Image();
       layer.alt = '';
       layer.src = asset('mask-'+item.id+'.png');
+      if (selected && selected !== item.id) layer.style.opacity = '.45';
       $('labels').append(layer);
     }
   }
@@ -168,7 +169,8 @@ function render() {
   }
   for (const card of cards) {
     card.button.setAttribute('aria-pressed',String(selected === card.obj.id));
-    card.state.textContent = visible(card.obj.id) ? '可见' : '未见';
+    const area = frame.visible[card.obj.id-1];
+    card.state.textContent = visible(card.obj.id) ? '有掩码' : area ? '掩码过小' : '无掩码';
   }
   $('stamp').textContent = (current+1)+' / '+data.frame_count+' · '+frame.stem;
   $('timeline').value = current;
