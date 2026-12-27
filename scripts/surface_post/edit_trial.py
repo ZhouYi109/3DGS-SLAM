@@ -204,7 +204,7 @@ def objective(p,setup):
                         -torch.log(.01+.99*hit[mask]).mean(),hit[mask].mean(),front[mask].mean()))
 
 
-def run_pair(world,d,hits,first,second,trials,rng):
+def iter_crops(world,d,hits,first,second,trials,rng):
     k = d['k'][None]
     cache = [world.project(d['views'][i:i+1],k,d['near'][i]) for i in (first,second)]
     pose = torch.linalg.inv(d['views'][first])
@@ -215,10 +215,8 @@ def run_pair(world,d,hits,first,second,trials,rng):
     dep = hits[first,y[picks],x[picks]]
     cam = torch.cat([rays*dep[:,None],dep[:,None]],1)
     pts = cam@pose[:3,:3].T+pose[:3,3]
-    rows = []
     finished = 0
     last = []
-    cost_s = verify_s = 0.
     for point in pts:
         if finished>=trials:
             break
@@ -237,8 +235,18 @@ def run_pair(world,d,hits,first,second,trials,rng):
         choices = candidate_ids(a,crops[0][2],pair[0][4],pair[0][5],pair[0][6],rng)
         if not choices:
             continue
+        yield finished,pair,crops,p,q,choices,a,clock()-t
+        finished += 1
+        last.append(point)
+
+
+def run_pair(world,d,hits,first,second,trials,rng):
+    rows = []
+    cost_s = verify_s = 0.
+    for finished,pair,crops,p,q,choices,_,dt in iter_crops(world,d,hits,first,second,trials,rng):
+        t = clock()
         estimates = predict(p,crops[0],pair[0],choices)
-        cost_s += clock()-t
+        cost_s += dt+clock()-t
         t = clock()
         originals = [objective(x,s) for x,s in zip((p,q),pair)]
         same_id = {int(k):i for i,k in enumerate(crops[1][0].cpu().numpy())}
@@ -262,8 +270,6 @@ def run_pair(world,d,hits,first,second,trials,rng):
                              hold_support=int(pair[1][4].sum()),**e,
                              fit_rgb=delta[0],fit_interval=delta[1],fit_hit=delta[2],fit_front=delta[3],
                              check_rgb=delta[4],check_interval=delta[5],check_hit=delta[6],check_front=delta[7]))
-        finished += 1
-        last.append(point)
         verify_s += clock()-t
     return rows,cost_s,verify_s
 
@@ -299,17 +305,11 @@ def summarize(rows):
     return score
 
 
-@torch.no_grad()
-def main(args):
-    t = clock()
-    out = Path('runs')/args.exp
-    out.mkdir(parents=True,exist_ok=True)
-    if (out/'edits.csv').exists():
-        raise FileExistsError(out)
+def inputs(pair_count):
     d = take(Path('runs/E087/rays.pt'))
     plan = json.loads((BASE/'protocol.json').read_text())
     assert len(d['names'])==331 and d['names']==plan['keyframes']
-    chosen = np.linspace(10,len(d['names'])-10,args.pairs).round().astype(int)
+    chosen = np.linspace(10,len(d['names'])-10,pair_count).round().astype(int)
     keys = sorted(set(chosen)|{int(i)+1 for i in chosen})
     names = [d['names'][i] for i in keys]
     scans = load_scans(DATA,Path('../FAST-LIVO2/runs'),set(names))
@@ -319,7 +319,17 @@ def main(args):
     for i in keys:
         hits[i] = torch.tensor(samples(scans[d['names'][i]],poses[i],k,WH),device='cuda')
     p = take(RUN/'E069/world.pt')
-    world = World(p)
+    return World(p),d,hits,chosen,len(keys)
+
+
+@torch.no_grad()
+def main(args):
+    t = clock()
+    out = Path('runs')/args.exp
+    out.mkdir(parents=True,exist_ok=True)
+    if (out/'edits.csv').exists():
+        raise FileExistsError(out)
+    world,d,hits,chosen,key_count = inputs(args.pairs)
     load_s = clock()-t
     rng = np.random.default_rng(188)
     rows = []
@@ -335,8 +345,8 @@ def main(args):
         writer=csv.DictWriter(f,fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    result = dict(keys=len(keys),pairs=args.pairs,crops=len({(r['frame0'],r['crop']) for r in rows}),
-                  rows=len(rows),sources=len(p),setup_s=load_s,price_s=prices,verify_s=exact,
+    result = dict(keys=key_count,pairs=args.pairs,crops=len({(r['frame0'],r['crop']) for r in rows}),
+                  rows=len(rows),sources=len(world.p),setup_s=load_s,price_s=prices,verify_s=exact,
                   total_s=clock()-t,**summarize(rows))
     (out/'summary.json').write_text(json.dumps(result,indent=2,allow_nan=False))
     print(result['fit_interval_all'],result['check_interval_all'],flush=True)

@@ -161,3 +161,16 @@ Sample paired adjacent keyframes along the trajectory. The crops are 24 by 24 pi
 Propose deletions and pair merges in front of, within, and behind the interval. A pair merge keeps one shape and centre and changes its peak opacity and colour. The prescribed edit is identical across estimators. Compute the derivative of local RGB residual, log-depth spread, and negative log surface-hit mass using one common sorted-opacity calculation. Compare with total composited contribution and an unoccluded maximum opacity footprint on the interval. For reference, re-render both the original and edited crop with gsplat. To recover the in-band compositing weight, subtract accumulated alpha through the lower depth bound from accumulated alpha through the upper bound. The second camera contributes only to verification. The 992 evaluation views are untouched.
 
 The audit reports correlations for edit deltas above 1e-5, resamples entire frame pairs for uncertainty, and independently checks the lowest-scored quarter on every eligible proposal, including edits with no measurable validation effect. The joint ranking takes the worse of the RGB and interval ranks. Its outcome is exploratory. The timings exclude SLAM, initial map construction, and CUDA import. The diagnostic has no 60k or 150k map to evaluate.
+
+## E191–E192 · Cumulative loss of E189 edits
+
+From the same Naga environment, replay the E189 candidate archive.
+
+```bash
+python batch_trial.py runs/E189 runs/E191 --limit 5
+python batch_trial.py runs/E189 runs/E192
+```
+
+The replay verifies the archived candidate sequence and checks one true single edit per crop on both cameras. Select edits with disjoint Gaussian rows according to the joint ranking or low visible contribution. The edits can still share projected support and interact through compositing. For batches of 2, 4, 8 or 12, `prefixes.csv` records the sum of single-edit losses and the true loss from applying the whole batch.
+
+In `stops.csv`, compare first-order estimates, the sum of true single-edit losses, and a true batch check with recursive splitting on failure. Each rule applies two exploratory tolerances to the increase in mean RGB L1 and negative log first-hit mass from the original scoring crop. The second training camera is used only to verify the chosen set. The counts are local edit events. A Gaussian can appear in multiple crops. The script stores a summary and local loss records. It does not use the held-out evaluation frames or write a new map.
