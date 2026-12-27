@@ -48,9 +48,12 @@ class RayStack:
         log_step = self.log_trans * on
         return prefix(log_step, self.ray), log_step
 
-    def arrival(self, removed, keep=None):
+    def arrival(self, removed, keep=None, threshold=HIT):
         before, step = self.blend(removed, keep)
-        hit = (before >= HIT) & (before + step < HIT)
+        return self.crossing(before, step, threshold)
+
+    def crossing(self, before, step, threshold):
+        hit = (before >= threshold) & (before + step < threshold)
         depth = self.depth.new_full((len(self.pixel),), float('inf'))
         gaussian = self.gaussian.new_full(depth.shape, -1)
         depth[self.ray[hit]] = self.depth[hit]
@@ -203,7 +206,17 @@ def score_static(scene, views, k, test, data, lp, mask):
     return {m: float(v.mean()) for m, v in metric.per_view_scores().items()}
 
 
-def geometry_rows(stack, state, removed, name, ref, roi, joint, masks):
+def stationary_depth_images(stack, bits, masks):
+    images = {}
+    for key, keep in masks.items():
+        depth, _ = stack.arrival(sum(bits), keep)
+        image = depth.new_full((640*400,), float('inf'))
+        image[stack.pixel] = depth
+        images[key] = image
+    return images
+
+
+def geometry_rows(stack, state, removed, name, ref, roi, joint, masks, bounds=None):
     rows = []
     if not roi.any():
         return rows
@@ -213,28 +226,34 @@ def geometry_rows(stack, state, removed, name, ref, roi, joint, masks):
         pred, _ = stack.arrival(removed, mask)
         rel = (pred[roi]-target).abs()/target
         successful = rel <= .05
-        rows.append(dict(frame=name, layout=state, ratio=ratio, method=mode,
+        row = dict(frame=name, layout=state, ratio=ratio, method=mode,
                          rays=len(rel), reached=int(torch.isfinite(rel).sum()),
                          within_5pct=int(successful.sum()), rel_capped_sum=float(rel.clamp_max(1).sum()),
                          joint_rays=int(subset.sum()), joint_reached=int(torch.isfinite(rel[subset]).sum()),
                          joint_within_5pct=int(successful[subset].sum()),
-                         joint_rel_capped_sum=float(rel[subset].clamp_max(1).sum())))
+                         joint_rel_capped_sum=float(rel[subset].clamp_max(1).sum()))
+        if bounds is not None:
+            certified = bounds[ratio, mode][stack.pixel[roi]] <= 1.04999*target
+            row.update(certified=int(certified.sum()), joint_certified=int(certified[subset].sum()),
+                       false_certificates=int((certified & ~successful).sum()))
+        rows.append(row)
     return rows
 
 
-def evaluate_layouts(scene, views, k, test, assignment, bits, heldout, known, masks):
+def evaluate_layouts(scene, views, k, test, assignment, bits, heldout, known, masks, certify=False):
     rows = []
     for t, name in enumerate(test):
         stack = from_view(scene, views[name], k, t%16, assignment)
         original, _ = stack.arrival(0)
         singles = torch.stack([stack.arrival(state)[0] for state in bits])
+        bounds = stationary_depth_images(stack, bits, masks) if certify else None
         for state in heldout:
             ref, anchor = stack.arrival(state)
             gap = torch.maximum(ref*.05, ref.new_full((), .15))
             roi = (anchor >= 0) & (assignment[anchor] == 0) & known[anchor] & (original < ref-gap)
             single_reference = ((singles-ref).abs() <= gap).any(0)
             joint = roi & ~single_reference
-            rows.extend(geometry_rows(stack, state, state, name, ref, roi, joint, masks))
+            rows.extend(geometry_rows(stack, state, state, name, ref, roi, joint, masks, bounds))
     return rows
 
 
@@ -244,6 +263,8 @@ def summarize(rows, masks):
         groups.setdefault((r['ratio'], r['method'], r['layout']), []).append(r)
     keys = ('rays', 'reached', 'within_5pct', 'rel_capped_sum', 'joint_rays',
             'joint_reached', 'joint_within_5pct', 'joint_rel_capped_sum')
+    if rows and 'certified' in rows[0]:
+        keys += ('certified', 'joint_certified', 'false_certificates')
     result = {}
     for ratio, method in masks:
         by_layout = {layout: {k: sum(r[k] for r in group) for k in keys}

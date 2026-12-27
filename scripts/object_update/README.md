@@ -87,3 +87,41 @@ Use the existing ObChange archive and the prepared `objects/index.json` from `pr
 ```
 
 Use annotated initial tables with at least four distinct movable instances. Approximate the old scan with isotropic point splats and fit using the same five virtual directions for all arms. The two joint arms use the same number of two-object replay states. The real evaluation requires at least three of the initial objects to move more than 12 cm, with identities confirmed in their later visit. Four separate virtual views identify old surface points behind at least two moved objects. A later physical scan must contain a support point within 10 mm of each scored witness after normal-only alignment. Report 10 mm recall by retained old proxy points at a 50% retention ratio. Cases share rooms and some scans. This experiment evaluates the point-cloud geometry proxy and does not report RGB or full-map Gaussian metrics.
+
+## E212–E225 · Optical depth under unknown placements
+
+Run on the same Naga environment with the archived input map. Output directories must be empty.
+
+```bash
+python rearrangement_deficit.py .. runs/E209 runs/E212
+python rearrangement_shift.py .. runs/E212 runs/E213 --seed 21300
+python rearrangement_envelope.py .. runs/E215 runs/E209 runs/E212
+python rearrangement_shift.py .. runs/E215 runs/E216 --seed 21600 --certify
+python rearrangement_envelope.py .. runs/E218 runs/E209 runs/E212 runs/E215 --seed 21800 --profile
+python rearrangement_shift.py .. runs/E218 runs/E219 --seed 21900 --certify
+python rearrangement_shift.py .. runs/E218 runs/E220 --seed 22000 --yaw-degrees 60 --certify
+python rearrangement_envelope.py .. runs/E221 runs/E209 runs/E212 runs/E215 runs/E218 --seed 22100 --components
+python rearrangement_shift.py .. runs/E221 runs/E222 --seed 22200 --certify
+python rearrangement_shift.py .. runs/E221 runs/E223 --seed 22300 --yaw-degrees 60 --certify
+python rearrangement_shift.py .. runs/E221 runs/E225 --seed 22500 --certify
+```
+
+E212 matches the state budget across guided and random joint replays. A training constraint pays a hinge loss for missing optical depth through a narrow depth band around the full edited map's first hit. The loss uses additive per-splat optical depths, and the optimizer accepts a mask exchange only when it reduces the exact loss at the same count and original-layout loss cap. E213 tests the frozen masks at new offsets.
+
+E215 derives the same constraint from the stationary splats in the original ray lists. For a shared rigid edit and the same projected splats, pruning moves the half-opacity first hit farther along a ray or leaves it unchanged. Adding back the retained foreground can only move that hit closer. Thus the full edited hit is a lower bound and the retained stationary-only hit is an upper bound for the compressed edited hit. E216 tests this interval after translations. A certificate of relative error uses the full edited depth and does not certify rays with an infinite or loose stationary bound. E218 additionally constrains the depth of the crossings at optical depths 0.32 and 0.52. The weaker crossings preserve evidence that can contribute to a first hit when shifted foreground supplies the remaining optical depth. The layout catalog and offsets are frozen with separate seeds. E220 also rotates the moved geometry by 30–60 degrees around each instance's median center on the normal to the training trajectory plane. It measures depth only, with no lighting or physical collision simulation.
+
+E221 adds the three optical-depth crossing losses within each object on the original cameras, plus the static terms from E218. The stationary and movable optical depths add under rigid reassembly. The fit uses no combinations of edited object poses. Each movable crossing group has half the weight of a revealed stationary crossing group. E222 and E223 reuse its masks in new translation and rotation stress tests. E225 repeats translation with a separate seed and the same masks and evaluation cameras. For E224, run one arm per process with Bash's `time` to isolate the real wall clock, including standalone Python imports and initialization. Repeat with `--arm random_1`, `--arm random_2`, and `--arm profile` under distinct output directories.
+
+```bash
+mkdir -p runs/E224
+TIMEFORMAT='%R'
+{ time python rearrangement_envelope.py .. runs/E224/components runs/E209 runs/E212 runs/E215 runs/E218 --seed 22100 --arm components --ratio .5 --rgb-only >runs/E224/components.log 2>&1; } 2>runs/E224/components.wall
+```
+
+For the point-cloud proxy, run the following from ObjectUpdate with the existing ObChange files.
+
+```powershell
+& ./.venv/Scripts/python.exe ../../Remote-Code/scripts/object_update/rearrangement_obdepth.py . runs/E217
+```
+
+E214 is the same calculation without the stationary-only arm. Trace depth constraints and 4, 7, and 10 mm against physical points measured in the later scan. The 25% and 50% budgets refer to old point proxies, and physical revisits are never used to fit their retention masks. Report RGB timings only for the GPU experiments. Report the wall time of the full multi-arm script separately from the estimated single-arm time.
