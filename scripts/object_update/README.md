@@ -324,3 +324,56 @@ rays and at least the E237 moved-object hit count in both layouts.
 Unconfirmed static anchors are reported separately. Aggregate increases
 in the number of 5% hits alone cannot establish this property. Results
 on reused test layouts are exploratory. No held-out rays enter selection.
+
+## E243–E245 · Fitting nearby splats on a shared surface
+
+Use the E228 runtime with E230 labels, the E239 extended mask and
+E242 offsets. Install `tum_surface_fit.py` and `tum_surface_reach.py` in
+ObjectUpdate. Start each run in a new directory.
+
+```bash
+runs=$root/ObjectUpdate/runs
+run_surface() {
+    local id=$1
+    local script=$2
+    shift 2
+    { time python -u "$root/ObjectUpdate/$script.py" "$root" "$runs/$id" "$@" >"$runs/$id.log" 2>&1; } 2>"$runs/$id.wall"
+}
+run_surface E243 tum_surface_fit
+run_surface E244 tum_surface_fit --guard 1
+run_surface E245 tum_surface_reach
+```
+
+The fit uses the 84 training calibration cameras. Depth stencils estimate
+normal consensus. Pairs must have the same instance label, compatible
+normals, small bidirectional point-to-plane error and overlapping local
+scale ranges. For each recipient, fit projected optical thickness on
+a 7 by 7 grid using damped least squares. Cap tangent displacement at
+2 mm, log scale growth at 0.15 and log opacity growth at 0.25.
+Rotations and colors stay fixed. E244 checks both footprints on the
+original and displaced training views. The error guard vetoes updates
+on regressing background rays. The prefix guard vetoes exposure before
+either old or new background crossing. This is a sampled training check.
+
+Load `maps.pt` on CPU using torch.load with weights_only=True. It contains
+`maps` keyed by method, `degree` and source `indices` for indexing the
+E230 labels. Each map is a renderable dictionary with world means,
+quaternions, linear scales, opacities and SH coefficients in gsplat
+format. The fit times start from the frozen E239 map and its source
+cloud. Batch wall times include both arms and the edited evaluations.
+
+Reproject each edited candidate independently, align by pixel, and
+compare absolute crossing depth error to E232 on identical full-map
+anchors. Count early as well as late regressions. For CPU verification,
+copy the CSVs and summaries alongside the earlier runs and execute
+
+```bash
+python scripts/object_update/audit_tum_surface.py "$runs/E243"
+python scripts/object_update/audit_tum_surface.py "$runs/E244"
+```
+
+E245 is an evaluation-only diagnostic. On E239 background regressions
+it restores the matched removals exactly in a temporary control and
+checks a relaxed footprint bound for the 460 adjustable neighbors.
+It never changes or selects the fitted maps. Its per-ray data are
+held-out evidence and must stay outside the training pipeline.
