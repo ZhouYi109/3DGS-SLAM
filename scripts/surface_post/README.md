@@ -205,3 +205,20 @@ python semantic_surface_trial.py E201
 Transfer each scan into the LM world through its matched camera pose. Use the training car label envelopes to select the study region. Build one geometry-only replacement tree with the common training LiDAR witnesses. In the guarded branch, reject nodes joining multiple known E053 IDs with opacity ratio at least 0.55, then allow their original children as candidates. IDs 0 and 1 provide no positive boundary evidence. Both branches use the same 12 RGB fitting views, the same 52 training scans, the same cumulative losses and the same maximum 512 batch checks. Colour coefficients and evaluation semantics travel with the weighted source rows. Each method writes a complete FastGS-compatible PLY and a separate provenance file.
 
 Render all 166 independent RGB test views. The six E052 masks score the two-car 3 px boundary F1, mask IoU, and class leakage in a 12 px neighbour band. For the paired depth diagnostic, match LiDAR pixels from opposite manual masks within 24 px. Count a pair as accurate when both alpha values reach 0.85 and both depths are within 5% of the matched scan returns. For the separate 25 mm world-space coverage check, estimate normals from all held-out E038 scans in frame-number range 323–563, then keep normals that match eroded manual-mask LiDAR points from exactly one side. If a side has no geometric support, its coverage is unavailable. Per-method total includes shared I/O and probes plus actual optimization, PLY serialization, test rendering and scoring. Precomputed semantic generation is outside that scope.
+
+## E202–E205 · Composited edge spill and first-hit support
+
+Use the E201 environment above. Add `spill_trial.py` alongside `semantic_surface_trial.py`, and keep the E201 geometry PLY and provenance. The replay pool comprises the 39 disjoint edits already accepted by the E201 geometry branch. All replay variants use its saved splats, the E038 original map and the same 12 fitting RGB and depth views.
+
+```bash
+python spill_trial.py E202 --audit-only
+python spill_trial.py E203
+python spill_trial.py E204 --edge-depth
+python spill_trial.py E205 --audit-only --edge-depth
+```
+
+Training boundary views are the three E052 development masks, all from the E038 training split. The six E052 test masks are read only for diagnostics and post-freeze evaluation. Render both instance attributes with the common scene opacity and transmittance. On each side of a 12 px mask interface, limit positive increases in opposite-instance mass and decreases in same-instance mass relative to the original scene. Both limits are 0.0025 in mean mass, interpreted per view and side.
+
+The joint mode also checks sparse LiDAR rays. Accumulate sorted splat weights from the gsplat tile lists in front of, inside, and behind the depth band around each return. Check the sum against gsplat's output alpha before the experiment. Per view, limit increased front mass and lost in-band mass to 0.005. With `--edge-depth`, also check measured depth jumps within seven pixels when either ray lands within 18 cm of a donor surface point. The thresholds and statistics operate on candidate support and observations rather than semantic class names. Depth-jump rays are an occlusion proxy.
+
+The matched modes are unchanged geometry replay, omission of the mixed-ID groups, continuous spill verification, and joint spill/depth verification. A rejected batch is split recursively. An individual rejected edit is omitted. The audit-only modes render counterfactuals with one edit applied. They write `edits.csv` and optionally `depth-edits.csv`. Full modes record selected group IDs, render all 166 held-out RGB views, and write complete FastGS PLYs. The final implementation serializes all replay branches uniformly, including the geometry replay. The timing is for replay, verification, and PLY export from already available E201 proposals. It excludes the original map and semantic generation and E201 proposal construction.
