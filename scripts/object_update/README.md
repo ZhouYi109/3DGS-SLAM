@@ -270,3 +270,57 @@ the exact E236 union and coupled masks against both references. The
 anchored variant applies the same deficit selection to the adaptive
 subset instead of the stationary subset. Only the union is constructed
 to contain both references.
+
+## E238–E242 · Fixed-count optical compensation
+
+Use the E228 runtime, E230 labels, E232 and E233 offsets and the E237
+adaptive and anchored masks. Install `tum_compensate.py` and the updated
+`rearrangement_tum.py` next to the E237 code. Use new output directories.
+
+```bash
+runs=$root/ObjectUpdate/runs
+run_exchange() {
+    local id=$1
+    shift
+    { time python -u "$root/ObjectUpdate/tum_compensate.py" "$root" "$runs/$id" "$@" >"$runs/$id.log" 2>&1; } 2>"$runs/$id.wall"
+}
+run_exchange E238
+run_exchange E239 --interior 8
+run_exchange E240 --interior 8 --adaptive
+run_exchange E241 --interior 16 --adaptive
+{ time python -u "$root/ObjectUpdate/tum_delay.py" "$root" "$runs/E242" >"$runs/E242.log" 2>&1; } 2>"$runs/E242.wall"
+```
+
+E238 credits additions up to the protected crossing on each training
+ray before ranking removals. The three arms use foreground donors, any
+donor, or any donor ranked without credit. The last still includes the
+same additions at render time. Credit and debit are summed again for
+the proposed set. An individual violation can remain if forcing the
+requested number of exchanges. Inspect after_credit and held-out CSVs.
+
+E239 uses additional sampling phases to measure background exposure
+and transmission after omitting each foreground donor from its own
+object. The extended arm adds one quarter as many extra proposals using
+the remaining training foreground deficit. All arms end at 46,388.
+E240 restricts donors to those with zero sampled background exposure.
+The isolated arm additionally requires sufficient object-only opacity
+when each donor is omitted. Both shrink the exchange count on batch
+conflicts and recompute the available credit from accepted additions.
+E241 repeats the E240 rules using all 16 pixel phases for the exposure
+estimate. Install `tum_delay.py` for E242. It measures later crossings
+in millimeters, then evaluates the frozen masks on a fresh translation
+draw with seed 24200. The existing cameras and object sets stay fixed.
+
+On a CPU with the run folders and E237 CSVs, check both frozen controls
+and aggregate the paired counters using the standard library.
+
+```bash
+python scripts/object_update/audit_tum_compensation.py "$runs" E238 E239 E240 E241
+```
+
+The primary reference is E232 adaptive. The second reference is E237
+anchored. Passing requires no later background first hit on the supported
+rays and at least the E237 moved-object hit count in both layouts.
+Unconfirmed static anchors are reported separately. Aggregate increases
+in the number of 5% hits alone cannot establish this property. Results
+on reused test layouts are exploratory. No held-out rays enter selection.

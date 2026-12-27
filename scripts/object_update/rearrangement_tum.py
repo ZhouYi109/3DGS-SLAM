@@ -200,7 +200,8 @@ def score_original(scene, data, names, views, k, degree, masks, protocol):
 
 
 def edited_rows(scene, views, k, degree, names, assignment, known, masks, states, offsets, bits=BITS,
-                baseline=None, translations_only=False, audit_depth=False, secondary=None):
+                baseline=None, translations_only=False, audit_depth=False, secondary=None,
+                audit_unknown=False):
     shifted = {state: pose(scene, assignment, state, offsets) for state in states}
     rows = []
     for index, name in enumerate(names):
@@ -234,6 +235,8 @@ def edited_rows(scene, views, k, degree, names, assignment, known, masks, states
                     baseline_hits = (baseline_depth-ref).abs()/ref <= .05
                     if audit_depth:
                         regions['all_known_static'] = valid & (component == 0)
+                        if audit_unknown:
+                            regions['unconfirmed_static'] = (anchor >= 0) & ~known[anchor] & (component == 0)
                     if secondary is not None:
                         second_depth, _ = stack.arrival(removed, secondary)
                         second_hits = (second_depth-ref).abs()/ref <= .05
