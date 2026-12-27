@@ -30,7 +30,7 @@ def jumps(depth):
             stage[swap] = stage[swap,::-1]
             result.append(stage+offset)
         offset += len(z)
-    return np.concatenate(result)
+    return np.concatenate(result) if result else np.empty((0, 2), dtype=np.int64)
 
 
 def check(root,indices,depth):

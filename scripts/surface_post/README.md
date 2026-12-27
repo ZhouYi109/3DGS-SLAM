@@ -174,3 +174,20 @@ python batch_trial.py runs/E189 runs/E192
 The replay verifies the archived candidate sequence and checks one true single edit per crop on both cameras. Select edits with disjoint Gaussian rows according to the joint ranking or low visible contribution. The edits can still share projected support and interact through compositing. For batches of 2, 4, 8 or 12, `prefixes.csv` records the sum of single-edit losses and the true loss from applying the whole batch.
 
 In `stops.csv`, compare first-order estimates, the sum of true single-edit losses, and a true batch check with recursive splitting on failure. Each rule applies two exploratory tolerances to the increase in mean RGB L1 and negative log first-hit mass from the original scoring crop. The second training camera is used only to verify the chosen set. The counts are local edit events. A Gaussian can appear in multiple crops. The script stores a summary and local loss records. It does not use the held-out evaluation frames or write a new map.
+
+## E193–E198 · Multi-view replacement of a bounded region
+
+Use the same Naga environment and archived E086, E087 and E136 inputs. Copy `region_trial.py`, `surface_region.py` and the shared `edge_audit.py` into SurfacePost. Evaluate the immutable E069 rows surrounding the parking stop in training frame 000387. The editable sphere is centered at the training LiDAR back-projection of pixel (104, 138), with a 1.40 m radius.
+
+```bash
+python region_trial.py E193 --prepare-only
+python region_trial.py E196
+python region_trial.py E197 --isolated-fit
+python region_trial.py E198 --isolated-fit --max-checks 1024
+```
+
+E195 was the initial context-aware pilot. The two methods access the same eligible Gaussian rows within 14 cm of a training LiDAR witness. The pair control proposes nearby disjoint pairs and applies the E192 opacity and color rule. The sheet method uses a 40 cm spatial grid and up to three levels of splitting. Fit a single bounded ellipsoid to the distinct training witnesses in each proposed group. Derive color and peak opacity from the original rows. Each method verifies cumulative loss on all seven training views and splits rejected batches. An unusable sheet proposal can fall back to finer groups. The fit stage does not read the RGB or LiDAR test observations.
+
+E196 verifies edits with the original outside-region Gaussians in the render. E197 and E198 verify the region in isolation using only training rays with an in-region LiDAR return. All three runs evaluate both modes with the same 10 held-out RGB views. Report standard RGB scores for the contextual crops, and report isolated RGB and depth errors only on the rays with held-out returns in the edited region. A rendered indicator channel measures the edit region's actual transmittance-weighted contribution in the contextual image. Geometry uses separate world probes from the held-out scans in frame-number interval 335–520. Nearby nonparallel plane pairs are a geometric proxy for a fold, even when both plane estimates are reliable.
+
+`region.pt` stores the disjoint set of original IDs to replace. Each `pair.pt` or `sheet.pt` stores the complete replacement for those rows, including the retained rows and their original world IDs. To materialize a full static map, remove the entire ID set in `region.pt` from E069 and append the selected replacement tensor. There is no query-dependent source selection. Count the regional maps separately from the immutable context. Each run reports its full experiment wall time and the per-method total calculated from the measured method and shared setup stages. The postprocessing stage includes proposal, verification and the regional tensor write.
