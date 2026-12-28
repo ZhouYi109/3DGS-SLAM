@@ -576,3 +576,48 @@ before generalizing. Preview panels show the annotated overlay, predicted
 overlay, and rendered RGB from left to right. Transfer is rigid replay without
 hole-filling, so the exposed background and newly entering objects can be
 absent from rendered RGB. Keep the input and generated artifacts outside Git.
+
+## E260 · Additional semantic asset baselines
+
+Reuse the frozen E259 `input/` and `result-v2/` directories. Copy
+`ob_semantic_baselines.py` and `ob_saga_affinity.py` to a new E260 directory.
+All methods use the same 51,917 source Gaussians and E259 RGB-D ICP pose.
+Gaussian Grouping performs identity training with the official rasterizer and
+3D consistency loss. The SAGA adapter trains 32-channel scale-gated affinity
+features and uses mask-prompt prototypes for instance extraction. In this
+controlled run it uses the shared gsplat renderer and disjoint E259 fit masks.
+Its affinities have no nested-mask supervision. Both methods reuse MobileSAM.
+
+SAM 2.1 uses the upstream Hiera Small image predictor (commit
+`2b90b9f5ceec907a1c18123530e92e794ad901a4`) and the E259 fit boxes, followed
+by the official FlashSplat solver. Stage the source under `SAM2/source/`,
+the upstream `sam2.1_hiera_small.pt` under `SAM2/`, and the locally prepared
+wheels under `SAM2/wheels/`. Install only those wheels with
+`python -m pip install --no-index --no-deps --target "$root/SAM2/python" "$root"/SAM2/wheels/*.whl`.
+The measured dependencies are Hydra 1.3.2, antlr4 runtime 4.9.3, iopath 0.1.10,
+and portalocker 2.10.1. SAM 2 inference uses the existing PyTorch environment.
+
+```bash
+root="$HOME/remotecode-bit"
+parent="$root/ObjectUpdate/runs/E259"
+run="$root/ObjectUpdate/runs/E260"
+for method in grouping saga sam2; do
+    (
+        if [[ "$method" == grouping ]]; then
+            source "$root/GaussianGrouping/runtime.sh"
+        else
+            source "$root/FlashSplat/runtime.sh"
+        fi
+        export PYTHONPATH="$run:$parent:$root/FastGS/upstream:$PYTHONPATH"
+        export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2
+        time python "$run/ob_semantic_baselines.py" "$method" "$root" "$parent" "$run/$method"
+    )
+done
+```
+
+Read `source`, `rgbd`, and `given_pose` in each `summary.json`. SAM 2.1 also
+reports `refitted_pose`, which reruns RGB-D ICP using its new masks in both
+visits. Use `rgbd` for comparisons at fixed pose. Compare foreground depth
+coverage, hit rate including missing predictions, and MAE over finite rays.
+All reference masks and poses used for scoring remain outside fitting apart
+from the fit-frame boxes and the explicit annotated-pose diagnostic.
