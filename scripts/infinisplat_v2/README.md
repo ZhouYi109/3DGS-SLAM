@@ -1,5 +1,31 @@
 # InfiniSplat v2 · MID360 E040
 
+## E272 · TUM RGB-D depth comparison
+
+Use the [E226 TUM split](../mid360_gs/README_tum_rgbd.md) and its 72 held-out images. Select every fourth frame from the 499 training images. Reconstruct four-view submaps with one shared anchor between consecutive windows, with the final window aligned to the end of the sequence. Assign each test frame to the submap whose mean anchor timestamp is closest. The model uses the supplied TUM camera poses and intrinsics with zero refinement. Training and test depth stay out of the model and out of the metric scale conversion. The conversion uses the provided and effective anchor camera baselines.
+
+Render at the original TUM resolution with the same gsplat expected-depth and accumulated-alpha threshold as E271. `covered` reports a method's own predicted pixels and `common` reports the same pixels across every supplied map. Report `coverage` alongside both errors, and use `all_with_penalty` only to compare with the older 5 m fallback score. The Gaussian count sums all independent submaps. `wall_s` includes setup and the comparative rendering, which is also recorded separately in `comparison_s`.
+
+```bash
+root=$HOME/remotecode-bit
+infini=$root/InfiniSplat-v2
+data=$root/datasets/tum/E226
+source "$root/InstantGS-repro/activate.sh"
+export PYTHONPATH="$infini/python:$infini/upstream/InfiniSplat_v2/src:$infini/da3/src:$root/InstantGS-repro/src:$root/slam-deploy/mid360_gs"
+export TORCH_EXTENSIONS_DIR="$infini/torch_extensions"
+export HF_HUB_OFFLINE=1
+export CC="$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-gcc"
+export CXX="$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-g++"
+export TORCH_CUDA_ARCH_LIST=8.9 MAX_JOBS=4
+python -u "$infini/eval_tum.py" "$data" "$infini/weights" "$infini/runs/E272-repeat" \
+    "lm=$root/lightning-lm/runs/E226-repeat/map/point_cloud.ply" \
+    "lic=$root/Gaussian-LIC2/runs/E226/map/point_cloud.ply" \
+    "instant=$root/InstantGS-repro/runs/E226-final/point_cloud/iteration_1000/point_cloud.ply" \
+    "fastgs=$root/FastGS/runs/E226/point_cloud/iteration_30000/point_cloud.ply"
+```
+
+## MID360 deployment and evaluation
+
 Run on the existing Naga RTX 4090. The deployment root is
 `~/remotecode-bit/InfiniSplat-v2`. The runner uses the CUDA/PyTorch runtime and
 VGG LPIPS assets from the InstantGS deployment, with InfiniSplat dependencies in
