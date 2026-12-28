@@ -1,0 +1,76 @@
+--- a/gaussian.cpp
++++ b/gaussian.cpp
+@@ -19,0 +20,2 @@
++#include <cstdlib>
++#include <fstream>
+@@ -151,0 +154,65 @@
++        if (depth_completion_)
++        {
++            const char* directory = std::getenv("LIC_SPNET_DEPTH_DIR");
++            if (!directory || !*directory)
++                throw std::runtime_error("LIC_SPNET_DEPTH_DIR is required for offline SPNet");
++
++            std::ostringstream filename;
++            filename << directory << '/' << std::setw(4) << std::setfill('0')
++                     << all_frame_num_ << ".f32";
++            cv::Mat completed_depth(height, width, CV_32FC1);
++            std::ifstream prediction(filename.str(), std::ios::binary);
++            const auto bytes = completed_depth.total() * completed_depth.elemSize();
++            if (!prediction.read(reinterpret_cast<char*>(completed_depth.data), bytes) ||
++                prediction.peek() != std::char_traits<char>::eof() || !cv::checkRange(completed_depth))
++                throw std::runtime_error("Invalid SPNet prediction: " + filename.str());
++            const auto previous_count = pointcloud_.size();
++
++            cv::Mat mask_known = depth_map > 0;  // 0/255 uint8
++            cv::Mat completed_depth_known;
++            completed_depth.copyTo(completed_depth_known, mask_known);
++            cv::Mat depth_difference = completed_depth_known - depth_map;
++            double mean_depth_difference = cv::mean(depth_difference, mask_known)[0];
++
++            if (std::abs(mean_depth_difference) < 0.1)
++            {
++                // wanted_depth：non-edge && positive
++                cv::Mat depth_gradient_x, depth_gradient_y;
++                cv::Sobel(completed_depth, depth_gradient_x, CV_32F, 1, 0, 3);
++                cv::Sobel(completed_depth, depth_gradient_y, CV_32F, 0, 1, 3);
++                cv::Mat depth_edges;
++                cv::magnitude(depth_gradient_x, depth_gradient_y, depth_edges);
++                double edge_threshold = 0.1;
++                cv::Mat mask_not_edges = depth_edges < edge_threshold;  // 0/255 uint8
++                completed_depth -= mean_depth_difference;
++                cv::Mat mask = (completed_depth > 0) & mask_not_edges;  // 0/255 uint8
++                cv::Mat wanted_depth;
++                completed_depth.copyTo(wanted_depth, mask);
++
++                // select
++                std::vector<PixelPosition> new_positions = selectFromDepthCompletion(depth_map, wanted_depth, patch_size_);
++                for (const auto& pt : new_positions)
++                {
++                    int u = pt.u, v = pt.v;
++                    float depth = wanted_depth.at<float>(v, u);
++                    assert(depth > 0);
++                    if (depth > max_depth_) continue;
++
++                    cv::Vec3f color = image_rgb.at<cv::Vec3f>(v, u);
++                    Eigen::Vector3d eigen_color(color[0], color[1], color[2]);
++
++                    Eigen::Vector3d cam_point((u - cx_) * depth / fx_,
++                                            (v - cy_) * depth / fy_,
++                                            depth);
++                    Eigen::Vector3d world_point = q_wc * cam_point + t_wc;
++
++                    pointcloud_.emplace_back(world_point);
++                    pointcolor_.emplace_back(eigen_color);
++                    pointdepth_.emplace_back(static_cast<float>(depth));
++                }
++            }
++            std::cout << "SPNet frame " << all_frame_num_
++                      << " bias_m " << mean_depth_difference
++                      << " added " << pointcloud_.size() - previous_count << '\n';
++        }
++
+--- a/gaussian.h
++++ b/gaussian.h
+@@ -61,2 +60,0 @@
+-        if (depth_completion_)
+-            throw std::runtime_error("This build requires depth_completion: false");

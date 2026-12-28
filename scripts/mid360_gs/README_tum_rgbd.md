@@ -43,3 +43,29 @@ python "$root/slam-deploy/mid360_gs/audit_tum_depth.py" "$data" "$data/results/E
 ```
 
 Use `common_alpha50` in `summary.json` to compare depth errors on the same pixels. Report prediction coverage as each method's `covered_alpha50.pixels` divided by `all_with_penalty.pixels`. The latter group reproduces the E226 score, and `missing_contribution_m` gives the part of its mean absolute error attributable to the 5 m fallback. `per-frame.csv` retains pixel counts and error sums. These scores use the shared renderer on exported maps. Backend-specific depth renderers and published benchmark scores require their own evaluation protocols.
+
+## E273 · Gaussian-LIC2 with SPNet completion
+
+Download the `Large_300.pth` linked by the [Gaussian-LIC2 project](https://github.com/APRIL-ZJU/Gaussian-LIC#installation) locally. Upload it to `Gaussian-LIC2/official/src/Gaussian-LIC/ckpt/` alongside the SPNet source supplied by that project. The checkpoint used here has SHA-256 `e4a3dbaae1aff425c26db6083cb6ea8e1d6f13d719cc567054b2522b3bf84559`.
+
+The E226 packet reader supplies the same 499 RGB images, sparse Kinect samples, intrinsics, and fixed poses. The variant preserves the mapper's upstream depth bias check, edge filter and empty-patch selection. CUDA PyTorch runs SPNet before mapping and saves the completed depth in meters for every training packet. The mapper loads those predictions at the original completion call site. Depth supervision continues to use the original sparse samples. Only `depth_completion` changes in the saved E226 training configuration.
+
+```bash
+root=$HOME/remotecode-bit
+scripts=$root/slam-deploy/mid360_gs
+data=$root/datasets/tum/E226
+lic=$root/Gaussian-LIC2/runs
+run=E273-repeat
+out=$data/results/$run
+bash "$scripts/build.sh" lic-spnet
+source "$root/FastGS/runtime.sh"
+python "$scripts/measure_run.py" "$out" \
+    "bash $scripts/train_lic_spnet_tum.sh $run $data $lic/E226/config.yaml" \
+    "bash $scripts/test_tum_rgbd.sh lic $run $data $out"
+export PYTHONPATH="$root/InstantGS-repro/src:$root/InfiniSplat-v2/python:$PYTHONPATH"
+export TORCH_EXTENSIONS_DIR="$root/InfiniSplat-v2/torch_extensions"
+python "$scripts/audit_tum_depth.py" "$data" "$out/depth-audit" \
+    "off=$lic/E226/map/point_cloud.ply" "on=$lic/$run/map/point_cloud.ply"
+```
+
+Training wall time includes SPNet initialization, inference, prediction writes, and map optimization. The standalone 72-frame scorer measures test wall time. The paired depth audit is separate. `train.log` records the bias on measured pixels and the selected extra points per frame before map pruning.
