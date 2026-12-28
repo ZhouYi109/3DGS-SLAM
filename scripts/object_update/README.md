@@ -484,3 +484,50 @@ cameras and ten object combinations around layout C. Archive `summary.json`,
 repaired rays use E252 as the matched control and the E232 error as the
 worsening threshold. E239 is the foreground reference. Run the existing
 nominal audit on E254 to check all three unperturbed translations and removal.
+
+## E257–E258 · Matched-coverage sparse revisit pilot
+
+Run both pilots on the local ObjectUpdate CPU environment. E257 generates
+three analytic layouts with exact camera poses, rigid asset transforms and
+instance IDs. E258 reads the actual registered depth images and robot TF
+from the public TU Wien ObChange Kitchen visits 2 and 3. It projects the
+dataset's annotated 3D instance labels onto the raw measurements. Those
+associations and recorded poses are approximate in the physical run.
+
+```powershell
+$root = "../remotecode-bit/ObjectUpdate"
+$python = "$root/.venv/Scripts/python.exe"
+$env:OPENBLAS_NUM_THREADS = '2'
+$env:OMP_NUM_THREADS = '2'
+& $python scripts/object_update/sparse_revisit.py "$root/runs/E257"
+
+$raw = (New-Item -ItemType Directory -Force "$root/obchange-raw").FullName
+$url = 'https://researchdata.tuwien.at/records/y3ggy-hxp10/files/Kitchen.zip?download=1'
+curl.exe -fL -r 1042825502-1860714781 -o "$raw/kitchen-2.member" "$url"
+curl.exe -fL -r 2151882299-2969771578 -o "$raw/kitchen-3.member" "$url"
+& $python scripts/object_update/sparse_revisit_obchange.py $root `
+    "$raw/kitchen-2.member" "$raw/kitchen-3.member" "$root/runs/E258" --input-mib 780
+```
+
+The byte intervals start at the corresponding ZIP local file headers and
+each contains a 780 MiB compressed prefix. The reader only consumes depth,
+calibration and TF from complete ROS records in that prefix. Prepare the
+existing ObChange annotation index as described for E211. Use fresh output
+directories for reruns.
+
+All methods share a transported surfel map. Ray thresholding uses direct
+depth residuals. Local refinement fits the new patch using nearby
+same-instance measurements and ranks by support count and residual. Surface
+evidence uses the same fitted geometry and considers corroborating returns,
+free-space contradictions, local depth stability, and occlusion. The three
+update frames are a subset of five. All methods are scored on the same eight
+independent post-rearrangement frames for each layout or visit. The synthetic
+evaluation uses a separate analytic depth render. E258 uses raw sensor depth
+with at least 0.4 seconds of separation from any selected update frame.
+
+Read `curves.csv` for the discrete sweep and `matched.csv` for the first
+crossing of each coverage target with linear interpolation. Coverage is the
+fraction of initial depth misses repaired on held-out rays. A false edit maps
+an initial inlier outside the depth tolerance. Record both the matched false
+edits and the maximum repair coverage. The sweep compares fixed rankings
+retrospectively and does not calibrate a deployment threshold.
