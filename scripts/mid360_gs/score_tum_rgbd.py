@@ -48,8 +48,14 @@ def load_cloud(path):
     return scene, degree
 
 
+def load_native(directory, frame):
+    with np.load(directory / f"{Path(frame).stem}.npz") as arrays:
+        rgb = torch.as_tensor(arrays["rgb"], device="cuda")
+        return rgb, tensor(arrays["depth"]), tensor(arrays["alpha"])
+
+
 @torch.no_grad()
-def main(data, model, output):
+def main(data, model, output, native=False):
     protocol = json.loads((data/'protocol.json').read_text())
     names = (data/'test.txt').read_text().splitlines()
     train = (data/'train.txt').read_text().splitlines()
@@ -58,27 +64,35 @@ def main(data, model, output):
     intr, = read_intrinsics_binary(str(data/'sparse/0/cameras.bin')).values()
     fx, fy, cx, cy = intr.params
     k = tensor([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])[None]
-    scene, degree = load_cloud(model)
+    if native:
+        gaussians = json.loads((model / "model.json").read_text())["gaussians"]
+    else:
+        scene, degree = load_cloud(model)
+        gaussians = len(scene["means"])
     metric = ImageMetrics(LPIPS().cuda().eval())
     rows = []
     near, far = protocol['depth_range']
     for name in names:
-        camera = cameras[name]
-        view = torch.eye(4, device='cuda')
-        view[:3, :3] = tensor(qvec2rotmat(camera.qvec))
-        view[:3, 3] = tensor(camera.tvec)
-        rendered, alpha, _ = rasterization(**scene, viewmats=view[None], Ks=k,
-                                            width=intr.width, height=intr.height, sh_degree=degree,
-                                            packed=True, render_mode='RGB+ED', eps2d=.3)
-        rgb = (255*rendered[0, ..., :3].clamp(0, 1)).round().byte()
+        if native:
+            rgb, prediction, alpha = load_native(model, name)
+        else:
+            camera = cameras[name]
+            view = torch.eye(4, device='cuda')
+            view[:3, :3] = tensor(qvec2rotmat(camera.qvec))
+            view[:3, 3] = tensor(camera.tvec)
+            rendered, opacity, _ = rasterization(**scene, viewmats=view[None], Ks=k,
+                                                  width=intr.width, height=intr.height, sh_degree=degree,
+                                                  packed=True, render_mode='RGB+ED', eps2d=.3)
+            rgb = (255*rendered[0, ..., :3].clamp(0, 1)).round().byte()
+            prediction = rendered[0, ..., 3]
+            alpha = opacity[0, ..., 0]
         with Image.open(data/'images'/name) as image:
             color = torch.as_tensor(np.array(image.convert('RGB')), device='cuda')
         metric.add([(rgb.permute(2, 0, 1), color.permute(2, 0, 1))])
         with Image.open(data/'test_depth'/name) as image:
             gt = tensor(np.array(image).astype('f4')) / protocol['depth_scale']
-        prediction = rendered[0, ..., 3]
         valid = (gt >= near) & (gt <= far)
-        covered = (alpha[0, ..., 0] >= .5) & torch.isfinite(prediction) & (prediction > 0)
+        covered = (alpha >= .5) & torch.isfinite(prediction) & (prediction > 0)
         error = (torch.where(covered, prediction, far) - gt).abs()[valid]
         rows.append(dict(frame=name, valid=int(valid.sum()), covered=int((covered & valid).sum()),
                          abs_m=float(error.sum()), squared_m2=float(error.square().sum())))
@@ -90,7 +104,7 @@ def main(data, model, output):
         writer.writeheader()
         writer.writerows(rows)
     n = sum(row['valid'] for row in rows)
-    summary = dict(train=len(train), test=len(names), gaussians=len(scene['means']), valid_depth_pixels=n,
+    summary = dict(train=len(train), test=len(names), gaussians=gaussians, valid_depth_pixels=n,
                    depth_mae_m=sum(row['abs_m'] for row in rows)/n,
                    depth_rmse_m=math.sqrt(sum(row['squared_m2'] for row in rows)/n),
                    depth_coverage=sum(row['covered'] for row in rows)/n,
@@ -104,5 +118,6 @@ if __name__ == '__main__':
     parser.add_argument('data', type=Path)
     parser.add_argument('model', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--native', action='store_true', help='Read native rendered RGB, depth, and alpha from NPZs')
     args = parser.parse_args()
-    main(args.data, args.model, args.output)
+    main(args.data, args.model, args.output, args.native)

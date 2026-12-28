@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image
 import torch
 
-from score_tum_rgbd import load_cloud, rasterization, tensor
+from score_tum_rgbd import load_cloud, load_native, rasterization, tensor
 from utils.colmap import qvec2rotmat, read_extrinsics_binary, read_intrinsics_binary
 
 
@@ -25,7 +25,7 @@ def summarize(row, prefix):
 
 
 @torch.no_grad()
-def audit(data, output, models):
+def audit(data, output, models, native=None):
     protocol = json.loads((data / "protocol.json").read_text())
     frames = (data / "test.txt").read_text().splitlines()
     train = (data / "train.txt").read_text().splitlines()
@@ -36,6 +36,9 @@ def audit(data, output, models):
     intrinsics = tensor([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])[None]
     near, far = protocol["depth_range"]
     scenes = {name: load_cloud(path) for name, path in models.items()}
+    native = native or {}
+    if scenes.keys() & native.keys():
+        raise ValueError("PLY and native method names must be distinct")
     rows = []
     for frame in frames:
         camera = registered[frame]
@@ -47,12 +50,16 @@ def audit(data, output, models):
         valid = (gt >= near) & (gt <= far)
         by_method = {}
         common = valid.clone()
+        predictions = {}
         for name, (scene, degree) in scenes.items():
             rendered, alpha, _ = rasterization(**scene, viewmats=view[None], Ks=intrinsics,
                                                 width=intr.width, height=intr.height, sh_degree=degree,
                                                 packed=True, render_mode="RGB+ED", eps2d=.3)
-            depth = rendered[0, ..., 3]
-            opacity = alpha[0, ..., 0]
+            predictions[name] = (rendered[0, ..., 3], alpha[0, ..., 0])
+        for name, path in native.items():
+            _, depth, opacity = load_native(path, frame)
+            predictions[name] = (depth, opacity)
+        for name, (depth, opacity) in predictions.items():
             finite = valid & torch.isfinite(depth) & (depth > 0)
             covered = finite & (opacity >= .5)
             common &= covered
@@ -77,7 +84,7 @@ def audit(data, output, models):
         writer.writeheader()
         writer.writerows(rows)
     report = {}
-    for name in scenes:
+    for name in (*scenes, *native):
         selected = [row for row in rows if row["method"] == name]
         summed = {key: sum(row[key] for row in selected) for key in stats}
         report[name] = {key: summarize(summed, key) for key in masks}
@@ -91,5 +98,8 @@ if __name__ == "__main__":
     parser.add_argument("data", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("models", metavar="NAME=PLY", nargs="+")
+    parser.add_argument("--native", metavar="NAME=DIR", action="append", default=[])
     args = parser.parse_args()
-    audit(args.data, args.output, {name: Path(path) for name, path in (pair.split("=", 1) for pair in args.models)})
+    models = {name: Path(path) for name, path in (pair.split("=", 1) for pair in args.models)}
+    native = {name: Path(path) for name, path in (pair.split("=", 1) for pair in args.native)}
+    audit(args.data, args.output, models, native)

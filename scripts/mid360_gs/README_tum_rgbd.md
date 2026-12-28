@@ -69,3 +69,36 @@ python "$scripts/audit_tum_depth.py" "$data" "$out/depth-audit" \
 ```
 
 Training wall time includes SPNet initialization, inference, prediction writes, and map optimization. The standalone 72-frame scorer measures test wall time. The paired depth audit is separate. `train.log` records the bias on measured pixels and the selected extra points per frame before map pruning.
+
+## E274 · Unbiased Surfel on the fixed TUM split
+
+Clone [Unbiased Surfel](https://github.com/XiaoXinyyx/Unbiased_Surfel) locally at `0d41037c474f5e1cdc1dc697aa7e4651029243fd`. Initialize its surfel rasterizer submodule at `b6c7b7afcd134fac7327dd4ba6d9a8b9316ca4f8` and upload the source tree to `UnbiasedSurfel/upstream` on Naga. Build that rasterizer into a method-specific Python directory using the cached CUDA environment. The runner reuses the deployed FastGS simple-KNN, InfiniSplat v2 OpenCV, and Faster-GS Matplotlib dependencies.
+
+```bash
+root=$HOME/remotecode-bit
+method=$root/UnbiasedSurfel
+scripts=$root/slam-deploy/mid360_gs
+data=$root/datasets/tum/E226
+run=$method/runs/E274
+out=$data/results/E274
+source "$root/InstantGS-repro/activate.sh"
+export CC="$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-gcc"
+export CXX="$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-g++"
+export TORCH_CUDA_ARCH_LIST=8.9 MAX_JOBS=4
+python -m pip install --no-build-isolation --no-index --no-deps \
+    --target "$method/python" "$method/upstream/submodules/diff-surfel-rasterization"
+python "$scripts/measure_run.py" "$out" \
+    "bash $scripts/run_unbiased_surfel_tum.sh train $data $run $out" \
+    "bash $scripts/run_unbiased_surfel_tum.sh test $data $run $out"
+source "$root/FastGS/runtime.sh"
+export PYTHONPATH="$root/InstantGS-repro/src:$root/InfiniSplat-v2/python:$PYTHONPATH"
+export TORCH_EXTENSIONS_DIR="$root/InfiniSplat-v2/torch_extensions"
+python "$scripts/audit_tum_depth.py" "$data" "$out/depth-audit" \
+    "FastGS=$root/FastGS/runs/E226/point_cloud/iteration_30000/point_cloud.ply" \
+    "Gaussian-LIC2=$root/Gaussian-LIC2/runs/E226/map/point_cloud.ply" \
+    --native "UnbiasedSurfel=$out/native"
+```
+
+The runner verifies the upstream split against the existing lists before training. Upstream training uses the 30,000-iteration defaults, native resolution and the frozen RGB-D point seed from training views. The training command stages the same point positions and colors with the zero normal fields required by the upstream PLY reader. Optimization uses RGB and the method's own normal and depth convergence regularizers. Held-out depth is read during scoring. Unbiased Surfel yields native RGB, optical-axis surface depth, and accumulated alpha. The two 3DGS references yield expected optical-axis depth from gsplat. The audit compares each method's depth on the same sensor-valid pixels with accumulated alpha at least 0.5 in all three renders. Test wall time includes native rendering, prediction writes and standalone scoring. The paired depth audit, initial dependency compilation, and preparation of the shared inputs are measured outside the training and test timers.
+
+For the depth readout control, apply `unbiased_surfel_expected_depth.patch` from the upstream directory with `git apply --ignore-space-change`. The patch exposes the expected depth already computed by the renderer. Invoke `render_unbiased_surfel_tum.py -s "$run/tum" -m "$run" -r 1 --eval --data_device cpu --expected-depth --output "$out/expected"` with the native method Python environment from the runner's test stage. Repeat the same audit in a fresh output directory and add `--native "UnbiasedSurfel-ED=$out/expected"` to include both readouts from the same trained map.

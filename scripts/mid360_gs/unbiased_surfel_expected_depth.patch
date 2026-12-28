@@ -1,0 +1,9 @@
+diff --git a/gaussian_renderer/__init__.py b/gaussian_renderer/__init__.py
+--- a/gaussian_renderer/__init__.py
++++ b/gaussian_renderer/__init__.py
+@@ -147,4 +147,5 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
+             'rend_dist': render_dist,
+             'surf_depth': surf_depth,
++            'rend_depth_expected': render_depth_expected,
+             'surf_normal': surf_normal,
+     })
