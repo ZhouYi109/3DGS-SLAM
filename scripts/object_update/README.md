@@ -697,3 +697,47 @@ It also handles empty changes and the PyCOLMAP 0.5.0 pose-result format.
 Stage the pinned LightGlue and EfficientSAM sources in `dependencies/runtime`
 and cache their original SuperPoint, LightGlue and EfficientSAM weights
 before execution.
+
+## E264–E270 · Additional TUM rearrangement baselines
+
+Run on the existing `bit-4090` Naga container. Maintain a separate upstream
+checkout and dependency directory for each implementation under
+`~/remotecode-bit`. Stage source, model weights and wheels locally before
+uploading. Run each entry in a fresh Python process because upstream packages
+share module names while their CUDA rasterizer interfaces differ.
+
+| Experiment | Adapter | Protocol |
+|---|---|---|
+| E264 | `ob_asset_extensions.py clean` | Clean-GS preprint `ba5c2fa`, combined color, view and spatial filtering, frozen 3DGS and fixed object pose |
+| E265 | `ob_asset_extensions.py light --keep 46388` | LightGaussian `6676b98` significance rasterizer and volume weighting, prune on the 12 source fit views |
+| E266 | `ob_asset_extensions.py trace` | Trace3D `7465ad9` GIT split and prune on a tangent-plane conversion of the E259 map, plus representation-only control |
+| E267 | `ob_game_revisit.py` | GaME `1c971d6` initialized from source RGB-D, then updated in order with the five revisit fit frames and their fixed SAM masks |
+| E268 | `ob_ulf_pose.py` | ULF-Loc `e9f8819`, source landmarks built with SuperPoint and static masks, coarse and fine query pose results for both visits |
+| E269 | `ob_semgauss_smoke.py` | SemGauss-SLAM `8e8db0a`, author-provided Replica semantic checkpoint and the same chronological source frames as SGS-SLAM |
+| E270 | `plot_ob_baselines.py` | PNG, SVG and CSV built from the locally archived experiment summaries |
+
+For E264–E266, use `python ob_asset_extensions.py METHOD ROOT RUN_DIR`
+with the two E259 visits, E260 masks and labels, and the source asset
+annotation under `COB-GS`. The five revisit fit frames supplied the common
+ICP transform upstream. Source fitting uses only the 12 source masks for
+these methods. The evaluation reports 8 held-out frames from each visit.
+Clean-GS selects the asset from the full map. LightGaussian uses the
+official prune score with volume exponent 0.1 and retains the SAM 2.1 plus
+FlashSplat labels on survivors. Trace3D uses upstream GIT votes, ambiguous
+split and prune, and a thin normal dimension for unified 3DGS scoring.
+The control retains the 2DGS conversion and uses the frozen FlashSplat labels.
+
+E267–E269 accept `ROOT RUN_DIR`. GaME uses the fixed fit folds as keyframes and
+a 15 mm change threshold converted into its internal depth scale. It does
+not receive an object transform. ULF-Loc estimates camera pose and retains
+failed queries in the denominator. SemGauss-SLAM uses the official scene
+segmentation head and runs BA within the 12-frame window. Its evaluation is
+same-sequence replay, as in E262. Apply `semgauss_tum.patch` to remove the
+unused TUM reader and `timm` imports from this upstream revision before
+running the Replica input adapter. Wall times in adapter summaries are
+measured inside the process. Asset wall time includes one independent replay
+of the common reference and any additional controls. Held-out render and
+score time is separately available for the method being evaluated.
+
+On Windows after syncing the completed runs, build the figures with
+`python scripts/object_update/plot_ob_baselines.py ../remotecode-bit ../remotecode-bit/ObjectUpdate/runs/E270 --font C:/Windows/Fonts/msyh.ttc`.
