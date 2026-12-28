@@ -160,3 +160,29 @@ python "$scripts/compare_tum_depth_completion.py" audit "$data" "$out/comparison
 Both routes reuse one VGGT forward pass per query with the same four RGB views as E275 MapAnything. Backproject the frozen Kinect prompts into the world using registered TUM intrinsics and the E226 mocap camera poses. The baseline uses the official pose Sim(3), regularized cloud Sim(3), and ICP solvers with a 2.5 cm reference voxel size and 10 cm ICP matching radius for indoor geometry. The correspondence route projects the same anchor cloud into all four cameras, uses the upstream pointmap matcher and RANSAC/Umeyama solver, and uses a 10 cm inlier radius. It keeps up to 2,000 matched pairs per view. To score each variant, reproject the aligned query pointmap into the held-out camera, keep the frontmost depth, and use the same two-pixel nearest-sample fill as the projection baseline. Failed registrations, if any, contribute zero coverage. TUM's mocap and sparse Kinect substitute for LIO and LiDAR. The test measures local metric depth reconstruction, with no trajectory estimation or global loop optimization.
 
 `diagnostics.json` records per-query anchor counts, registration status, and the combined wall time of the shared inference and both registration routes. Each route's timing assigns the full shared VGGT model load and inference to that route so it can be compared with the standalone E275 methods. The separate depth audit uses the unchanged held-out Kinect files.
+
+## E277 · VGGT and DA3 depth heads with matched metric scale
+
+Reuse the pinned VGGT runtime from E276 and the [DA3 code revision](https://github.com/ByteDance-Seed/Depth-Anything-3/tree/41736238f5bced4debf3f2a12375d2466874866d) in `InfiniSplat-v2/da3/src`. Download the official [DA3-LARGE checkpoint and config](https://huggingface.co/depth-anything/DA3-LARGE/tree/c54c26b16ec04d218e8d584ecf4bce082a9fcc20) locally and upload both to `Depth-Anything-3/weights/DA3-LARGE`. The DA3 checkpoint SHA-256 is `eaf2ae06df55889ad23eb245c82e2dd2a30c0cbf7e3d873a118fa5ed27a3e421`.
+
+```bash
+root=$HOME/remotecode-bit
+method=$root/LiDAR-VGGT
+data=$root/datasets/tum/E226
+old=$data/results/E275
+out=$data/results/E277
+scripts=$root/slam-deploy/mid360_gs
+source "$root/InstantGS-repro/activate.sh"
+export PYTHONPATH="$root/InfiniSplat-v2/da3/src:$method/upstream:$root/InstantGS-repro/python:$method/python:$root/GaME/dash-compat:$root/FastGS/python:$root/FasterGS/python:$root/InfiniSplat-v2/python:$root/GaME/python:$root/ObjectUpdate/baseline-python:$root/SGS-SLAM/python"
+export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 MKL_NUM_THREADS=4 PYTHONUNBUFFERED=1
+python "$scripts/predict_tum_foundation_depth.py" "$data" "$old/inputs" "$out/vggt" vggt \
+    "$root/VGGT/checkpoints/model.pt"
+python "$scripts/predict_tum_foundation_depth.py" "$data" "$old/inputs" "$out/da3" da3 \
+    "$root/Depth-Anything-3/weights/DA3-LARGE"
+python "$scripts/compare_tum_depth_completion.py" audit "$data" "$out/comparison" "$old/inputs" \
+    "projection=$old/projection" "spnet=$old/spnet" "mapanything=$old/mapanything" \
+    "lidar_vggt_correspondence=$data/results/E276/predictions/correspondence" \
+    "vggt=$out/vggt" "da3=$out/da3"
+```
+
+Each depth head receives the query RGB and the same three training context images used in E276, with a 518-pixel processing long side. Neither forward pass receives depth or camera poses. Resize the predicted query depth to the registered 640×480 frame and set its metric scale to the median of the sparse Kinect depth divided by prediction at the prompt pixels. This is one scalar per query with zero offset. The adapter calls the official DA3 native model and input processor directly, restoring shared tensor aliases from the checkpoint's metadata before strict loading. The depth head outputs receive no pointmap registration, pixel-wise fusion, or confidence rejection. Audit the unchanged anchor-free held-out region, and include the E276 correspondence pipeline as a reference. Timing files separate model load, four-view preprocessing and inference, and scale fitting with writes.
