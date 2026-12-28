@@ -102,3 +102,31 @@ python "$scripts/audit_tum_depth.py" "$data" "$out/depth-audit" \
 The runner verifies the upstream split against the existing lists before training. Upstream training uses the 30,000-iteration defaults, native resolution and the frozen RGB-D point seed from training views. The training command stages the same point positions and colors with the zero normal fields required by the upstream PLY reader. Optimization uses RGB and the method's own normal and depth convergence regularizers. Held-out depth is read during scoring. Unbiased Surfel yields native RGB, optical-axis surface depth, and accumulated alpha. The two 3DGS references yield expected optical-axis depth from gsplat. The audit compares each method's depth on the same sensor-valid pixels with accumulated alpha at least 0.5 in all three renders. Test wall time includes native rendering, prediction writes and standalone scoring. The paired depth audit, initial dependency compilation, and preparation of the shared inputs are measured outside the training and test timers.
 
 For the depth readout control, apply `unbiased_surfel_expected_depth.patch` from the upstream directory with `git apply --ignore-space-change`. The patch exposes the expected depth already computed by the renderer. Invoke `render_unbiased_surfel_tum.py -s "$run/tum" -m "$run" -r 1 --eval --data_device cpu --expected-depth --output "$out/expected"` with the native method Python environment from the runner's test stage. Repeat the same audit in a fresh output directory and add `--native "UnbiasedSurfel-ED=$out/expected"` to include both readouts from the same trained map.
+
+## E275 · Sparse Kinect depth completion
+
+Prepare the [MapAnything source](https://github.com/facebookresearch/map-anything/tree/b9e220cd778b8559e8a868a553bc6890e684ae94), [MapAnything checkpoint](https://huggingface.co/facebook/map-anything/tree/a1d87e9086706fb9974f3be5a3e3a0ca5401c5aa), [DINOv2 source](https://github.com/facebookresearch/dinov2/tree/7764ea0f912e53c92e82eb78a2a1631e92725fc8) and Python dependencies locally. Upload these to the authorized Naga instance. MapAnything's checkpoint already includes its encoder weights. The CPU projection baseline and the SPNet variant reuse E226 inputs and the E273 SPNet checkpoint, respectively.
+
+```bash
+root=$HOME/remotecode-bit
+map=$root/MapAnything
+data=$root/datasets/tum/E226
+out=$data/results/E275
+script=$root/slam-deploy/mid360_gs/compare_tum_depth_completion.py
+ckpt=$root/Gaussian-LIC2/official/src/Gaussian-LIC/ckpt
+source "$root/InstantGS-repro/activate.sh"
+export PYTHONPATH="$root/InstantGS-repro/src:$root/InfiniSplat-v2/python:$root/FastGS/python"
+mkdir "$out"
+python "$script" prepare "$data" "$out/inputs"
+python "$script" predict "$data" "$out/projection" "$out/inputs" projection
+python "$script" predict "$data" "$out/spnet" "$out/inputs" spnet \
+    --weights "$ckpt/Large_300.pth" --spnet-source "$ckpt"
+export HF_HUB_OFFLINE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export PYTHONPATH="$map/upstream:$map/python:$root/InfiniSplat-v2/python:$root/FastGS/python:$root/FasterGS/python:$root/SGS-SLAM/python"
+python "$script" predict "$data" "$out/mapanything" "$out/inputs" mapanything \
+    --weights "$map/weights" --dinov2-source "$map/dinov2"
+python "$script" audit "$data" "$out/comparison" "$out/inputs" \
+    "projection=$out/projection" "spnet=$out/spnet" "mapanything=$out/mapanything"
+```
+
+The prepare stage projects the closest eight training scans plus any training scans assigned to each query by nearest time. It keeps the nearest positive camera-axis depth per pixel in the E226 range of 0.4–5 m. Three predictors receive the same target depth map. The projection baseline propagates the nearest sample up to two pixels. SPNet receives the query RGB. MapAnything also receives the three closest RGB context views and the fixed camera parameters. Padding to 644×490 preserves every sparse input and is removed when exporting predictions. The benchmark uses the unmasked neural outputs and defines coverage by finite positive depth. The comparison uses only withheld sensor-valid pixels without a projected prompt, with additional statistics on the common coverage. The timings report shared projection, model load, per-view processing and full prediction stage including file I/O separately. Paired RGB images from the held-out views serve as inference queries, and their Kinect depth files are opened exclusively by the audit.
