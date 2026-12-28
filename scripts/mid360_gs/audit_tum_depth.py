@@ -1,0 +1,95 @@
+"""Separate covered-ray error from the missing-ray penalty on frozen TUM maps."""
+
+import argparse
+import csv
+import json
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+import torch
+
+from score_tum_rgbd import load_cloud, rasterization, tensor
+from utils.colmap import qvec2rotmat, read_extrinsics_binary, read_intrinsics_binary
+
+
+def totals(error, mask):
+    selected = error[mask].double()
+    return torch.stack((mask.sum().double(), selected.sum(), selected.square().sum()))
+
+
+def summarize(row, prefix):
+    n = row[f"{prefix}_n"]
+    return dict(pixels=int(n), mae_m=row[f"{prefix}_abs"] / n,
+                rmse_m=(row[f"{prefix}_sq"] / n) ** .5) if n else dict(pixels=0, mae_m=None, rmse_m=None)
+
+
+@torch.no_grad()
+def audit(data, output, models):
+    protocol = json.loads((data / "protocol.json").read_text())
+    frames = (data / "test.txt").read_text().splitlines()
+    train = (data / "train.txt").read_text().splitlines()
+    assert len(frames) == protocol["test"] and len(train) == protocol["train"] and not set(frames) & set(train)
+    registered = {v.name: v for v in read_extrinsics_binary(str(data / "sparse/0/images.bin")).values()}
+    intr, = read_intrinsics_binary(str(data / "sparse/0/cameras.bin")).values()
+    fx, fy, cx, cy = intr.params
+    intrinsics = tensor([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])[None]
+    near, far = protocol["depth_range"]
+    scenes = {name: load_cloud(path) for name, path in models.items()}
+    rows = []
+    for frame in frames:
+        camera = registered[frame]
+        view = torch.eye(4, device="cuda")
+        view[:3, :3] = tensor(qvec2rotmat(camera.qvec))
+        view[:3, 3] = tensor(camera.tvec)
+        with Image.open(data / "test_depth" / frame) as depth:
+            gt = tensor(np.asarray(depth, dtype="f4")) / protocol["depth_scale"]
+        valid = (gt >= near) & (gt <= far)
+        by_method = {}
+        common = valid.clone()
+        for name, (scene, degree) in scenes.items():
+            rendered, alpha, _ = rasterization(**scene, viewmats=view[None], Ks=intrinsics,
+                                                width=intr.width, height=intr.height, sh_degree=degree,
+                                                packed=True, render_mode="RGB+ED", eps2d=.3)
+            depth = rendered[0, ..., 3]
+            opacity = alpha[0, ..., 0]
+            finite = valid & torch.isfinite(depth) & (depth > 0)
+            covered = finite & (opacity >= .5)
+            common &= covered
+            by_method[name] = (depth, opacity, finite, covered)
+        for name, (depth, opacity, finite, covered) in by_method.items():
+            error = (depth - gt).abs()
+            masks = dict(
+                covered_alpha50=(error, covered),
+                covered_alpha25=(error, finite & (opacity >= .25)),
+                covered_alpha10=(error, finite & (opacity >= .10)),
+                common_alpha50=(error, common),
+                missing_alpha50=(far-gt, valid & ~covered),
+                all_with_penalty=(torch.where(covered, error, far-gt), valid),
+            )
+            values = torch.stack([totals(e, m) for e, m in masks.values()]).cpu().tolist()
+            stats = {f"{key}_{field}": value for key, vector in zip(masks, values, strict=True)
+                     for field, value in zip(("n", "abs", "sq"), vector, strict=True)}
+            rows.append(dict(frame=frame, method=name, **stats))
+    output.mkdir(parents=True, exist_ok=False)
+    with (output / "per-frame.csv").open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
+        writer.writeheader()
+        writer.writerows(rows)
+    report = {}
+    for name in scenes:
+        selected = [row for row in rows if row["method"] == name]
+        summed = {key: sum(row[key] for row in selected) for key in stats}
+        report[name] = {key: summarize(summed, key) for key in masks}
+        report[name]["missing_contribution_m"] = summed["missing_alpha50_abs"] / summed["all_with_penalty_n"]
+    (output / "summary.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    print(json.dumps(report, indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("data", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("models", metavar="NAME=PLY", nargs="+")
+    args = parser.parse_args()
+    audit(args.data, args.output, {name: Path(path) for name, path in (pair.split("=", 1) for pair in args.models)})
