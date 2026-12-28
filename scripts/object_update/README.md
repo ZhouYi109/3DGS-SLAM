@@ -531,3 +531,48 @@ fraction of initial depth misses repaired on held-out rays. A false edit maps
 an initial inlier outside the depth tolerance. Record both the matched false
 edits and the maximum repair coverage. The sweep compares fixed rankings
 retrospectively and does not calibrate a deployment threshold.
+
+## E259 · ObChange segmentation and rigid transfer baselines
+
+Prepare the synchronized RGB-D split locally. E259 retains the 12 source fit
+frames, 5 revisit fit frames, and 8 revisit holdouts from E258. It adds 8 source
+holdouts separated by at least 0.4 s from any source fit frame.
+
+```powershell
+& $python scripts/object_update/prepare_ob_baselines.py $root `
+    "$root/runs/E258/summary.json" "$root/runs/E259/input"
+```
+
+Upload `input` and the five scripts below to a fresh directory on the existing
+Naga instance. Reuse MobileSAM, gsplat, FlashSplat and the cached VGG LPIPS
+weights from the current deployment.
+
+- `prepare_ob_baselines.py`, `sparse_revisit.py`, `sparse_revisit_obchange.py`
+- `ob_rigid_baselines.py`, `run_ob_baselines.py`
+
+```bash
+root="$HOME/remotecode-bit"
+run="$root/ObjectUpdate/runs/E259"
+source "$root/FlashSplat/runtime.sh"
+export PYTHONPATH="$run:$root/FastGS/upstream:$PYTHONPATH"
+export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2
+time python "$run/run_ob_baselines.py" "$root" "$run/input" "$run/result"
+```
+
+All arms get the same instance identities and MobileSAM box prompts on fit
+frames. The boxes are derived from projected official annotations. Source and
+revisit point clouds use voxel fusion. The point arms contrast geometric and
+RGB-D multi-start trimmed ICP. The Gaussian arms share the RGB-D transform and
+the same 1,000-step source cloud, and compare depth-gated center voting with
+the upstream FlashSplat optical voting and label solver. The annotated-pose
+arms reuse those segmentations and isolate the effect of pose choice. Report
+their results as a diagnostic since dataset alignment is approximate.
+
+`summary.json` records instance IoU and counts, depth hit rate including missing
+rays, MAE over finite depth predictions, image scores inside the measured crop,
+stage timings, and per-instance displacement and rotation errors. Source and
+migration metrics have different object support. Check per-view ray counts
+before generalizing. Preview panels show the annotated overlay, predicted
+overlay, and rendered RGB from left to right. Transfer is rigid replay without
+hole-filling, so the exposed background and newly entering objects can be
+absent from rendered RGB. Keep the input and generated artifacts outside Git.
