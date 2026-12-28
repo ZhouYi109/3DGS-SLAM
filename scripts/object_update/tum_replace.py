@@ -1,14 +1,16 @@
 """Select disjoint same-surface replacements by the cost after optical refitting."""
 import argparse
+from itertools import chain
 import json
 import math
 from pathlib import Path
 
 import numpy as np
 import torch
+from scipy.spatial.transform import Rotation
 
 from controlled import write
-from rearrangement_tum import clock, load_cloud, models, observed, score_original
+from rearrangement_tum import clock, load_cloud, models, observed, score_original, stack_for
 from tum_coupling import training_stacks
 from tum_surface_fit import axes, evaluate, normals, projected
 from rearrangement_shift import pose
@@ -196,6 +198,45 @@ def matching(src, dst, ratio, change, exposure, risk, count, leak=None, strict=F
     return src.new_tensor(indices), int(valid.sum())
 
 
+def pose_samples(scene, views, names, assignment, bits, rounds, seed=25100, base_shift=None):
+    """Build shared world-to-camera and object poses for both full and fitted maps."""
+    nominal = np.random.default_rng(23400)
+    random = np.random.default_rng(seed)
+    centers = scene['means'].new_zeros((sum(bits)+1, 3))
+    centers[bits] = torch.stack([scene['means'][assignment == bit].mean(0) for bit in bits])
+    samples = []
+    for index, name in enumerate(names):
+        azimuth = nominal.uniform(-np.pi, np.pi, len(bits))
+        radius = nominal.uniform(.2, .45, len(bits))
+        shift = np.column_stack((radius*np.cos(azimuth), radius*np.sin(azimuth), np.zeros(len(bits))))
+        for draw in range(rounds):
+            view = views[name].clone()
+            rotation = Rotation.from_rotvec(np.deg2rad(random.uniform(-1., 1., 3))*np.sqrt(1./3))
+            camera_rot = view.new_tensor(rotation.as_matrix())
+            displacement = view.new_tensor(random.uniform(-.008, .008, 3)*np.sqrt(1./3))
+            view[0, :3] = camera_rot @ view[0, :3]
+            view[0, :3, 3] += displacement
+            axes = random.uniform(-1., 1., (len(bits), 3))*np.sqrt(1./3)
+            rotations = Rotation.from_rotvec(np.deg2rad(5.)*axes)
+            matrices = centers.new_zeros((len(centers), 3, 3))
+            quats = centers.new_zeros((len(centers), 4))
+            matrices[bits] = view.new_tensor(rotations.as_matrix())
+            quats[bits] = view.new_tensor(rotations.as_quat()[:, [3, 0, 1, 2]])
+            offsets = torch.zeros_like(centers)
+            displaced = shift if draw % 2 == 0 else np.zeros_like(shift)
+            if base_shift is not None:
+                displaced = base_shift
+            offsets[bits] = view.new_tensor(displaced+random.uniform(-.015, .015, shift.shape)*np.sqrt(1./3))
+            samples.append((view, (index+draw+5) % 16, offsets, (centers, matrices, quats)))
+    return samples
+
+
+def perturbed_stacks(scene, specs, assignment, bits, k, degree):
+    for view, phase, offsets, rigid in specs:
+        layout = pose(scene, assignment, sum(bits), offsets, rigid)
+        yield phase, stack_for(layout, view, k, degree, phase, assignment)
+
+
 def margins(stacks, replacements, ref, added, assignment, pair_id, size, count):
     """Rank signed net optical costs on both sides of the E232 first-hit interval."""
     chunks = []
@@ -247,7 +288,7 @@ def margins(stacks, replacements, ref, added, assignment, pair_id, size, count):
         collision = ((total[row] >= 1) & (cost > 0)).any(1) & included[col]
         if not collision.any():
             return take, dict(shortlist=size, feasible=feasible, iterations=_+1,
-                              worst_fraction=float(total.max()))
+                              worst_fraction=float(total.max()), constraint_rows=offset)
         last = rank.new_full((offset,), -1)
         last.scatter_reduce_(0, row[collision], rank[col[collision]], reduce='amax')
         veto[order[last[last >= 0]]] = True
@@ -255,7 +296,8 @@ def margins(stacks, replacements, ref, added, assignment, pair_id, size, count):
 
 
 @torch.no_grad()
-def main(root, out, count, phases, timing=False, dense=False, strict=False, margin=False):
+def main(root, out, count, phases, timing=False, dense=False, strict=False, margin=False,
+         perturbations=0):
     start = clock()
     torch.set_num_threads(2)
     runs, data = root/'ObjectUpdate/runs', root/'datasets/tum/E226'
@@ -307,13 +349,16 @@ def main(root, out, count, phases, timing=False, dense=False, strict=False, marg
         proposal = dict(means=mu[chosen], scales=scale[chosen], opacities=opacity[chosen],
                         quats=scene['quats'][idx], colors=scene['colors'][idx])
         replacements = training_stacks(proposal, views, k, degree, calib, assignment[idx], bits, phases)
+        if perturbations:
+            samples = pose_samples(scene, views, calib, assignment, bits, perturbations)
+            stacks = chain(stacks, perturbed_stacks(scene, samples, assignment, bits, k, degree))
+            replacements = chain(replacements, perturbed_stacks(proposal, samples, assignment[idx], bits, k, degree))
         upper = ref.clone()
         upper[new] = True
         active, extra = margins(stacks, replacements, ref, upper, assignment, pair_id, len(idx), count)
         del stacks
         chosen = chosen[active]
         new = new[:len(chosen)]
-        assert len(chosen) > 0
     drop, receive = src[chosen], dst[chosen]
     keep = ref.clone()
     keep[drop] = False
@@ -336,7 +381,7 @@ def main(root, out, count, phases, timing=False, dense=False, strict=False, marg
     selection = clock()-begin
     post = clock()-start
     changes = dict(eligible=supported, edges=len(src), donors=len(src.unique()), improved_edges=useful,
-                   exchanges=len(chosen), median_residual=float(ratio[chosen].median()),
+                   exchanges=len(chosen), median_residual=float(ratio[chosen].median()) if len(chosen) else None,
                    exposed_donors=int((exposure[drop] > 0).sum()), exposed_receivers=int((exposure[receive] > 0).sum()),
                    moved=int((scene['means'] != joint['means']).any(1).sum()),
                    scaled=int((scene['scales'] != joint['scales']).any(1).sum()),
@@ -348,6 +393,7 @@ def main(root, out, count, phases, timing=False, dense=False, strict=False, marg
     print('selected', changes, measure, selection, post, flush=True)
     report = dict(prepare_s=prep, search_s=search, fit_s=fit, evidence_s=measure, select_s=selection,
                   total_post_s=post, phases=phases, changes=changes, dense=dense, strict=strict, margin=margin,
+                  perturbations=perturbations,
                   calibration=calib, test=test, heldout=info['heldout'], original={}, edits={})
     if timing:
         return dict(report, triplets=torch.stack([drop, receive, new], 1).cpu().tolist())
@@ -392,13 +438,16 @@ if __name__ == '__main__':
     parser.add_argument('--dense', action='store_true')
     parser.add_argument('--strict', action='store_true')
     parser.add_argument('--margin', action='store_true')
+    parser.add_argument('--perturbations', type=int, choices=range(0, 5), default=0)
     args = parser.parse_args()
+    if args.perturbations:
+        args.margin = True
     if args.strict:
         args.dense = True
     if args.timing:
         start = clock()
         repeats = [main(args.root, args.output, args.count, args.phases, timing=True, dense=args.dense,
-                        strict=args.strict, margin=args.margin)
+                        strict=args.strict, margin=args.margin, perturbations=args.perturbations)
                    for _ in range(args.timing)]
         same = all(item['triplets'] == repeats[0]['triplets'] for item in repeats)
         for item in repeats:
@@ -408,4 +457,4 @@ if __name__ == '__main__':
             wall_s=clock()-start), indent=2, allow_nan=False)+'\n')
     else:
         main(args.root, args.output, args.count, args.phases, dense=args.dense, strict=args.strict,
-             margin=args.margin)
+             margin=args.margin, perturbations=args.perturbations)

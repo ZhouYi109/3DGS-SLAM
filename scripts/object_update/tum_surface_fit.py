@@ -194,16 +194,23 @@ COLUMNS = ('rays', 'ref_hits', 'e239_hits', 'hits', 'gained', 'lost', 'worse', '
 
 
 def evaluate(scene, variants, ref, keep, assignment, known, info, offsets, mode, views, k, degree,
-             candidate_masks=None):
+             candidate_masks=None, pose_overrides=None):
     states = info['heldout']
     removed = mode == 'removed'
-    layouts = {state: {key: pose(cloud, assignment, state, offsets)
-                       for key, cloud in dict(full=scene, **variants).items()} for state in states}
+    clouds = dict(full=scene, **variants)
+    if pose_overrides is None:
+        layouts = {state: {key: pose(cloud, assignment, state, offsets)
+                           for key, cloud in clouds.items()} for state in states}
     rows, values = [], []
     for i, frame in enumerate(info['test']):
+        view, phase = views[frame], i % 16
+        if pose_overrides is not None:
+            view, phase, shifted, rigid = pose_overrides[i]
+            layouts = {state: {key: pose(cloud, assignment, state, shifted, rigid)
+                               for key, cloud in clouds.items()} for state in states}
         for state in states:
             if not removed or state == states[0]:
-                stacks = {key: stack_for(cloud, views[frame], k, degree, i % 16, assignment)
+                stacks = {key: stack_for(cloud, view, k, degree, phase, assignment)
                           for key, cloud in layouts[state].items()}
             stack = stacks['full']
             hide = state if removed else 0

@@ -426,3 +426,32 @@ Use total_post_s for time from loading inputs through creating both
 candidate maps, excluding file export, interpreter startup and evaluation.
 The original E232 map is an existing input. Do not add per-arm totals
 when reporting one shared invocation.
+
+## E251–E253 · Pose perturbations in replacement selection
+
+Upload `tum_replace.py`, `tum_surface_fit.py` and `tum_pose_stress.py`.
+Reuse the E250 environment and frozen controls.
+
+```bash
+run_replacement E251 --perturbations 1
+run_replacement E252 --margin --count 234
+{ time python -u "$root/ObjectUpdate/tum_pose_stress.py" "$root" "$runs/E253" E250 E251 E252 >"$runs/E253.log" 2>&1; } 2>"$runs/E253.wall"
+```
+
+E251 supplements the nominal training stacks with one shared pose draw
+per calibration image. Each draw rotates the camera by at most one
+degree and translates it by at most 8 mm. Objects rotate around their own
+centroids by at most five degrees and move up to 15 mm beyond the existing
+synthetic translations. Project both the source cloud and fitted
+recipients at the sampled poses. Include their signed optical thickness
+changes in the same two-sided cumulative constraint used by E250.
+Candidate fitting and foreground addition ranking use the original
+training configurations. The perturbation sample affects feasibility
+and ranking for the replacements. E252 matches the accepted exchange
+count, with its early-depth bound using the shorter addition list.
+
+Audit the E251 and E252 nominal CSVs with `audit_tum_surface.py`. E253 is
+evaluation only. It loads the saved maps and samples independent pose
+jitter around layout C on the 72 held-out frames using seed 25301.
+It reuses the ten object combinations and aligns depth across maps per
+pixel. Read `stress.csv` and its summary for counts against E232 and E239.
