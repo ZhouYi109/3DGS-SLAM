@@ -1,0 +1,145 @@
+--- a/nerfstudio/scripts/change_det.py
++++ b/nerfstudio/scripts/change_det.py
+@@ -1,4 +1,5 @@
+ # 3DGS-based change detection
++from __future__ import annotations
+ import argparse
+ import json
+ import os
+@@ -14,9 +15,6 @@
+ from scipy.optimize import linear_sum_assignment
+ from tqdm import tqdm
+ 
+-from nerfstudio.cameras.camera_paths import get_path_from_json
+-from nerfstudio.cameras.cameras import Cameras
+-from nerfstudio.models.splatfacto import SplatfactoModel
+ from nerfstudio.utils.debug_utils import (
+     debug_image_pairs, debug_images, debug_masks, debug_matches,
+     debug_point_cloud, debug_point_prompts, debug_depths
+@@ -26,17 +24,10 @@
+     effsam_batch_predict, compute_2D_bbox, expand_2D_bbox,
+     get_effsam_embedding_in_masks
+ )
+-from nerfstudio.utils.eval_utils import eval_setup
+-from nerfstudio.utils.gauss_utils import transform_gaussians
+ from nerfstudio.utils.img_utils import (
+     extract_depths_at_pixels, image_align, filter_features_with_mask,
+     in_image, split_masks, dilate_masks
+ )
+-from nerfstudio.utils.io import (
+-    load_from_json, write_to_json, read_dataset, read_imgs, read_transforms,
+-    save_masks, params_to_cameras, cameras_to_params, save_imgs
+-)
+-from nerfstudio.utils.misc import extract_last_number
+ from nerfstudio.utils.obj_3d_seg import Object3DSeg, Obj3DFeats
+ from nerfstudio.utils.pcd_utils import (
+     compute_3D_bbox, compute_point_cloud, expand_3D_bbox,
+@@ -45,8 +36,21 @@
+ from nerfstudio.utils.proj_utils import (
+     depths_to_points, proj_check_3D_points, project_points
+ )
+-from nerfstudio.utils.poses import to4x4
+-from nerfstudio.utils.render_utils import render_cameras, render_3dgs_at_cam
++
++
++if os.environ.get('GSCD_POSE_ONLY') != '1':
++    from nerfstudio.cameras.camera_paths import get_path_from_json
++    from nerfstudio.cameras.cameras import Cameras
++    from nerfstudio.models.splatfacto import SplatfactoModel
++    from nerfstudio.utils.eval_utils import eval_setup
++    from nerfstudio.utils.gauss_utils import transform_gaussians
++    from nerfstudio.utils.io import (
++        load_from_json, write_to_json, read_dataset, read_imgs, read_transforms,
++        save_masks, params_to_cameras, cameras_to_params, save_imgs
++    )
++    from nerfstudio.utils.misc import extract_last_number
++    from nerfstudio.utils.poses import to4x4
++    from nerfstudio.utils.render_utils import render_cameras, render_3dgs_at_cam
+ 
+ 
+ def camera_clone(cameras):
+@@ -164,8 +168,9 @@
+             masks_all.append(mask)
+             if cv2.contourArea(contour) >= threshold * H * W:
+                 masks.append(mask)
+-        masks = torch.stack(masks, dim=0).to(device)
+-        masks_all = torch.stack(masks_all, dim=0).to(device)
++        empty = torch.empty((0, 1, H, W), device=device)
++        masks = torch.stack(masks, dim=0).to(device) if masks else empty
++        masks_all = torch.stack(masks_all, dim=0).to(device) if masks_all else empty
+         # Uncomment to debug
+         # for i, mask in enumerate(masks):
+         #     cv2.imwrite(
+@@ -237,10 +242,10 @@
+         def compute_feats_3D(feats, depth, pose, K):
+             # Extract 3D positions of keypoints
+             depths_at_kps = extract_depths_at_pixels(
+-                feats["keypoints"].squeeze(), depth
++                feats["keypoints"].squeeze(0), depth
+             )
+             pts_at_kps = depths_to_points(
+-                feats["keypoints"].squeeze(), depths_at_kps, pose, K
++                feats["keypoints"].squeeze(0), depths_at_kps, pose, K
+             )
+             return pts_at_kps
+         # Extract SuperPoint descriptors in multi-view masked RGB images
+--- a/nerfstudio/utils/img_utils.py
++++ b/nerfstudio/utils/img_utils.py
+@@ -7,8 +7,6 @@
+ from glob import glob
+ from lightglue import LightGlue, SuperPoint
+ from lightglue.utils import rbd
+-from nerfstudio.data.datamanagers.full_images_datamanager import _undistort_image
+-from nerfstudio.utils.io import params_to_cameras
+ from nerfstudio.utils.effsam_utils import compute_2D_bbox
+ from PIL import Image, ImageOps
+ from scipy.ndimage import binary_dilation, generate_binary_structure
+@@ -45,6 +43,8 @@
+         new_cams (Nx3x3): New cameras
+         undistorted_imgs (Nx3xH'xW'): Undistorted images
+     """
++    from nerfstudio.data.datamanagers.full_images_datamanager import _undistort_image
++    from nerfstudio.utils.io import params_to_cameras
+     assert cams.device == imgs.device, \
+         f"Cameras on {cams.device} but images on {imgs.device}"
+     imgs = imgs.permute(0, 2, 3, 1).cpu().numpy()
+--- a/nerfstudio/utils/pcd_utils.py
++++ b/nerfstudio/utils/pcd_utils.py
+@@ -1,7 +1,6 @@
+ # Point cloud processing functions for for NeRFacto2
+ import cv2
+ import numpy as np
+-import open3d as o3d
+ import torch
+ 
+ from scipy.spatial import ConvexHull
+@@ -134,6 +133,8 @@
+         return torch.arange(pcd.shape[0]).to(pcd.device), pcd
+     device, dtype = pcd.device, pcd.dtype
+     pcd = pcd.cpu().numpy()
++    import open3d as o3d
++
+     pcd_o3d = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(pcd))
+     pcd_fps = np.asarray(pcd_o3d.farthest_point_down_sample(num).points)
+     indices = np.nonzero((pcd[:, None, :] == pcd_fps[None, :, :]).all(-1))[0]
+--- a/nerfstudio/utils/obj_3d_seg.py
++++ b/nerfstudio/utils/obj_3d_seg.py
+@@ -533,11 +533,15 @@
+             estimation_options={'ransac': {'max_error': 12.0}}, 
+             refinement_options={'print_summary': verbose}
+         )
+-        if not ret['success']:
++        if ret is None or not ret.get('success', True):
+             print("Warn: PnP failed!!")
+             return None, 0.0, 0
+-        R_mat = torch.tensor(Quaternion(*ret['qvec']).rotation_matrix)
+-        tvec = torch.tensor(ret['tvec'])
++        if 'cam_from_world' in ret:
++            R_mat = torch.as_tensor(ret['cam_from_world'].rotation.matrix())
++            tvec = torch.as_tensor(ret['cam_from_world'].translation)
++        else:
++            R_mat = torch.as_tensor(Quaternion(*ret['qvec']).rotation_matrix)
++            tvec = torch.as_tensor(ret['tvec'])
+         pose = torch.eye(4, device=K.device)
+         pose[:3, :3], pose[:3, 3] = R_mat, tvec
+         pose = pose.inverse()

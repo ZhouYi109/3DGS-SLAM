@@ -621,3 +621,79 @@ visits. Use `rgbd` for comparisons at fixed pose. Compare foreground depth
 coverage, hit rate including missing predictions, and MAE over finite rays.
 All reference masks and poses used for scoring remain outside fitting apart
 from the fit-frame boxes and the explicit annotated-pose diagnostic.
+
+## E261–E263 · ObChange boundary, semantic SLAM, and object pose baselines
+
+On the user-opened Naga, each project has its own directory under
+`~/remotecode-bit`. Use the pinned upstream snapshots in `UPSTREAM.txt`.
+Fetch source archives, wheels, and model weights locally and upload them.
+Use the shared PyTorch 2.8 and CUDA 12.9 runtime with per-project Python
+overlays. COB-GS and SGS-SLAM build their own rasterizers in those overlays.
+The SGS-SLAM rasterizer is Jonathon Luiten's depth extension at
+`cb65e4b86bc3bd8ed42174b72a62e8d3a3a71110`. Use the local torchvision
+AlexNet LPIPS weights in the SGS-SLAM torch cache.
+
+```bash
+root="$HOME/remotecode-bit"
+parent="$root/ObjectUpdate/runs/E259"
+asset="$root/COB-GS/Kitchen-scene2-0-004_sugar_box.npz"
+source "$root/FlashSplat/runtime.sh"
+shared="$PYTHONPATH"
+export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MPLBACKEND=Agg
+
+(
+    base="$root/COB-GS"
+    export PYTHONPATH="$base/python:$base/upstream:$parent:$root/ObjectUpdate/runs/E260:$root/FastGS/upstream:$shared"
+    cd "$base"
+    time python -u ob_cob_baseline.py "$root" "$asset" "$base/runs/E261-repeat"
+)
+(
+    base="$root/SGS-SLAM"
+    export PYTHONPATH="$base/python:$base/upstream:$shared"
+    export TORCH_HOME="$base/torch" WANDB_MODE=disabled
+    time python -u "$base/ob_sgs_smoke.py" "$root" "$base/runs/E262-repeat"
+)
+(
+    base="$root/3DGS-CD"
+    deps="$base/dependencies/runtime"
+    export PYTHONPATH="$base/python:$base/upstream:$deps:$root/SGS-SLAM/python:$shared"
+    export TORCH_HOME="$deps/torch" GSCD_POSE_ONLY=1
+    cd "$deps"
+    time python -u "$base/ob_gscd_baseline.py" "$root" "$asset" "$base/runs/E263-repeat" --fixed-mask-diagnostic
+)
+```
+
+E261 transfers the sugar box using the original E259 ICP pose in both arms.
+Both start from the same 51,917 Gaussians and use the saved E260 SAM 2.1
+masks. COB-GS runs the upstream binary mask rasterizer, alternating photometric
+updates and mask updates with 14 passes over the 12 source fit frames. It
+uses the upstream split, prune and 0.90 foreground membership rules. E259's
+eight held-out frames per visit are reused. Boundary F1 uses a one-pixel
+tolerance on the 160×120 depth grid. An old-footprint ray must hit annotated
+source object support that is at least 15 mm in front of the observed revisit
+background. A residual is a prediction at least 15 mm in front of that
+observed background. The paired background measure uses the same valid
+reference rays in both arms. Missing predictions fail the 15 mm hit test.
+
+E262 feeds the chronological 12 source fit views and their E260 semantic IDs
+to SGS-SLAM's Replica input reader at 320×240. This is a functional RGB-D
+tracking and semantic mapping check. Its evaluation renders those same
+frames. The 8 source holdouts and the revisit are outside that smoke test.
+
+E263 provides the five revisit RGB fit views, their E259 camera poses, and
+renders from the common source Gaussians. It runs 3DGS-CD's change detection,
+move-out association, SuperPoint/LightGlue matching and PnP. The adapter
+uses the covered projection of the source map for RGB differencing and
+passes no instance masks or object poses to this automatic arm. Identifying
+the sugar-box candidate and scoring its pose only uses annotations after
+fitting. The stock later photometric refinement and map update are outside
+this pose-stage experiment. The optional fixed-mask diagnostic isolates the
+same pose solver with E260's prompted masks.
+
+Apply `3dgs_cd_tum.patch` to the pinned 3DGS-CD source after normalizing the
+four affected Python files to LF if the local checkout uses CRLF. The patch
+keeps the unused Nerfstudio pipeline imports out of the pose-stage runtime.
+It also handles empty changes and the PyCOLMAP 0.5.0 pose-result format.
+Stage the pinned LightGlue and EfficientSAM sources in `dependencies/runtime`
+and cache their original SuperPoint, LightGlue and EfficientSAM weights
+before execution.
