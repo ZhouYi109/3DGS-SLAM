@@ -194,10 +194,16 @@ COLUMNS = ('rays', 'ref_hits', 'e239_hits', 'hits', 'gained', 'lost', 'worse', '
 
 
 def evaluate(scene, variants, ref, keep, assignment, known, info, offsets, mode, views, k, degree,
-             candidate_masks=None, pose_overrides=None):
+             candidate_masks=None, pose_overrides=None, compare_method=None):
     states = info['heldout']
     removed = mode == 'removed'
     clouds = dict(full=scene, **variants)
+    methods = list(variants)
+    columns = COLUMNS
+    if compare_method is not None:
+        methods.remove(compare_method)
+        methods.insert(0, compare_method)
+        columns = COLUMNS[:-1] + ('new_against_control', 'repaired_against_control', COLUMNS[-1])
     if pose_overrides is None:
         layouts = {state: {key: pose(cloud, assignment, state, offsets)
                            for key, cloud in clouds.items()} for state in states}
@@ -224,7 +230,7 @@ def evaluate(scene, variants, ref, keep, assignment, known, info, offsets, mode,
                 regions['foreground'] = valid & ((assignment[anchor] & state) != 0)
             error0, error1 = (baseline-truth).abs(), (source-truth).abs()
             hit0, hit1 = error0/truth <= .05, error1/truth <= .05
-            for key in variants:
+            for key in methods:
                 new = stacks[key]
                 predicted, _ = new.arrival(hide, keep if candidate_masks is None else candidate_masks[key])
                 # Pixel support and depth ordering may change after refitting.
@@ -237,13 +243,17 @@ def evaluate(scene, variants, ref, keep, assignment, known, info, offsets, mode,
                 flags = torch.stack((torch.ones_like(valid), hit0, hit1, hit, hit & ~hit0, hit0 & ~hit,
                                      worse, pred > baseline, worse & (pred < truth), issue & ~worse,
                                      ~issue & worse, hit1 & ~hit, ~torch.isfinite(pred)))
+                if compare_method is not None:
+                    if key == compare_method:
+                        control_worse = worse
+                    flags = torch.cat((flags, torch.stack((worse & ~control_worse, control_worse & ~worse))))
                 masks = torch.stack(list(regions.values()))
                 counts = masks.float() @ flags.float().T
                 maximum = torch.where(masks & worse & torch.isfinite(pred), err-error0, 0.).amax(1)
                 values.append(torch.cat([counts, maximum[:, None]*1000], 1))
                 rows.extend(dict(frame=frame, layout=state, method=key, region=r) for r in regions)
     for row, val in zip(rows, torch.cat(values).tolist(), strict=True):
-        row.update(zip(COLUMNS, [*map(int, val[:-1]), val[-1]]))
+        row.update(zip(columns, [*map(int, val[:-1]), val[-1]]))
     return rows
 
 

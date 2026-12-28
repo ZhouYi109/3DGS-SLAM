@@ -237,10 +237,33 @@ def perturbed_stacks(scene, specs, assignment, bits, k, degree):
         yield phase, stack_for(layout, view, k, degree, phase, assignment)
 
 
-def margins(stacks, replacements, ref, added, assignment, pair_id, size, count):
+def substitution_risk(debit, depth, row, index, pairs, start, end, slack):
+    """Measure support mismatch and sensitivity to the replacement's depth order."""
+    # The probe band is a ranking heuristic, not a guarantee under pose motion.
+    # Include thickness just behind the cutoff to catch a footprint entering it.
+    band = .008
+    lower, upper = start[row], end[row]
+    masks = torch.stack((
+        depth <= upper+band,
+        depth <= upper-band,
+        depth <= upper,
+        depth < lower-band,
+        depth < lower,
+        depth < lower+band,
+    ), 1)
+    thickness = debit.new_zeros((len(pairs), masks.shape[1])).index_add_(0, index, debit[:, None]*masks)
+    coverage = thickness[:, 0].abs() / slack[:, 0].clamp_min(.05)
+    late_order = (thickness[:, [0, 1]]-thickness[:, 2:3]).abs().amax(1)
+    early_order = (thickness[:, [3, 5]]-thickness[:, 4:5]).abs().amax(1)
+    order = late_order/slack[:, 0].clamp_min(.05) + early_order/slack[:, 1].clamp_min(.05)
+    return torch.stack((coverage, order), 1)
+
+
+def margins(stacks, replacements, ref, added, assignment, pair_id, size, count, predict_order=False):
     """Rank signed net optical costs on both sides of the E232 first-hit interval."""
     chunks = []
     offset = 0
+    predicted = torch.zeros((size, 2), dtype=torch.double, device=ref.device)
     for (phase, old), (other, new) in zip(stacks, replacements, strict=True):
         assert phase == other
         truth, anchor = old.arrival(0)
@@ -257,23 +280,28 @@ def margins(stacks, replacements, ref, added, assignment, pair_id, size, count):
         lookup = g.new_full((640*480,), -1)
         lookup[old.pixel] = torch.arange(len(end), device=g.device)
         nr = lookup[new.pixel][new.ray]
-        use = (pair_id[g] >= 0) & bg[r] & (depth <= end[r])
-        active = (nr >= 0) & bg[nr] & (new.depth <= end[nr])
+        fringe = .008 if predict_order else 0.
+        use = (pair_id[g] >= 0) & bg[r] & (depth <= end[r]+fringe)
+        active = (nr >= 0) & bg[nr] & (new.depth <= end[nr]+fringe)
         row = torch.cat((r[use], nr[active]))
         col = torch.cat((pair_id[g[use]], new.gaussian[active]))
         z = torch.cat((depth[use], new.depth[active]))
         debit = torch.cat((tau[use], new.log_trans[active].double()))
         unique, index = (row*size+col).unique(return_inverse=True)
-        step = torch.stack((debit, -debit*(z < start[row])), 1)
+        step = torch.stack((debit*(z <= end[row]), -debit*(z < start[row])), 1)
         net = step.new_zeros((len(unique), 2)).index_add_(0, index, step)
         idx = unique//size
         # Only spend harmful contributions. Favorable effects cannot hide
         # conflicts between separate pairs.
         cost = net.clamp_min(0.)/(slack[idx]-1e-6).clamp_min(1e-10)
+        if predict_order:
+            probe = substitution_risk(debit, z, row, index, unique, start, end, slack[idx])
+            predicted.index_add_(0, unique % size, probe)
         chunks.append((unique % size, idx+offset, cost))
         offset += len(end)
     col, row, cost = (torch.cat(x) for x in zip(*chunks))
     score = cost.new_zeros(size).index_add_(0, col, cost.sum(1))
+    score += predicted.sum(1)
     veto = torch.zeros_like(score, dtype=torch.bool)
     veto[col[(cost >= 1).any(1)]] = True
     feasible = int((~veto).sum())
@@ -288,7 +316,8 @@ def margins(stacks, replacements, ref, added, assignment, pair_id, size, count):
         collision = ((total[row] >= 1) & (cost > 0)).any(1) & included[col]
         if not collision.any():
             return take, dict(shortlist=size, feasible=feasible, iterations=_+1,
-                              worst_fraction=float(total.max()), constraint_rows=offset)
+                              worst_fraction=float(total.max()), constraint_rows=offset,
+                              prediction_sum=predicted[take].sum(0).tolist())
         last = rank.new_full((offset,), -1)
         last.scatter_reduce_(0, row[collision], rank[col[collision]], reduce='amax')
         veto[order[last[last >= 0]]] = True
@@ -297,7 +326,7 @@ def margins(stacks, replacements, ref, added, assignment, pair_id, size, count):
 
 @torch.no_grad()
 def main(root, out, count, phases, timing=False, dense=False, strict=False, margin=False,
-         perturbations=0):
+         perturbations=0, predict_order=False, fixed_additions=None):
     start = clock()
     torch.set_num_threads(2)
     runs, data = root/'ObjectUpdate/runs', root/'datasets/tum/E226'
@@ -340,7 +369,11 @@ def main(root, out, count, phases, timing=False, dense=False, strict=False, marg
     chosen, useful = matching(src, dst, ratio, change, exposure, risk, len(src) if margin else count, leak, strict)
     print('matching', useful, len(chosen), flush=True)
     assert len(chosen) > 0
-    new = additions(blocks, ref, min(count, len(chosen)))
+    if fixed_additions is None:
+        new = additions(blocks, ref, min(count, len(chosen)))
+    else:
+        new = torch.load(runs/fixed_additions/'maps.pt', map_location='cuda', weights_only=True)['add']
+        assert new.ndim == 1 and new.numel() == new.unique().numel() == count and (~ref[new]).all()
     extra = {}
     if margin:
         idx = dst[chosen]
@@ -355,9 +388,12 @@ def main(root, out, count, phases, timing=False, dense=False, strict=False, marg
             replacements = chain(replacements, perturbed_stacks(proposal, samples, assignment[idx], bits, k, degree))
         upper = ref.clone()
         upper[new] = True
-        active, extra = margins(stacks, replacements, ref, upper, assignment, pair_id, len(idx), count)
+        active, extra = margins(stacks, replacements, ref, upper, assignment, pair_id, len(idx), count,
+                                predict_order=predict_order)
         del stacks
         chosen = chosen[active]
+        if fixed_additions is not None and len(chosen) != count:
+            raise RuntimeError(f'Only {len(chosen)} of {count} matched exchanges are feasible')
         new = new[:len(chosen)]
     drop, receive = src[chosen], dst[chosen]
     keep = ref.clone()
@@ -394,6 +430,7 @@ def main(root, out, count, phases, timing=False, dense=False, strict=False, marg
     report = dict(prepare_s=prep, search_s=search, fit_s=fit, evidence_s=measure, select_s=selection,
                   total_post_s=post, phases=phases, changes=changes, dense=dense, strict=strict, margin=margin,
                   perturbations=perturbations,
+                  predict_order=predict_order, fixed_additions=fixed_additions,
                   calibration=calib, test=test, heldout=info['heldout'], original={}, edits={})
     if timing:
         return dict(report, triplets=torch.stack([drop, receive, new], 1).cpu().tolist())
@@ -439,15 +476,18 @@ if __name__ == '__main__':
     parser.add_argument('--strict', action='store_true')
     parser.add_argument('--margin', action='store_true')
     parser.add_argument('--perturbations', type=int, choices=range(0, 5), default=0)
+    parser.add_argument('--predict-order', action='store_true')
+    parser.add_argument('--fixed-additions')
     args = parser.parse_args()
-    if args.perturbations:
+    if args.perturbations or args.predict_order or args.fixed_additions:
         args.margin = True
     if args.strict:
         args.dense = True
     if args.timing:
         start = clock()
         repeats = [main(args.root, args.output, args.count, args.phases, timing=True, dense=args.dense,
-                        strict=args.strict, margin=args.margin, perturbations=args.perturbations)
+                        strict=args.strict, margin=args.margin, perturbations=args.perturbations,
+                        predict_order=args.predict_order, fixed_additions=args.fixed_additions)
                    for _ in range(args.timing)]
         same = all(item['triplets'] == repeats[0]['triplets'] for item in repeats)
         for item in repeats:
@@ -457,4 +497,5 @@ if __name__ == '__main__':
             wall_s=clock()-start), indent=2, allow_nan=False)+'\n')
     else:
         main(args.root, args.output, args.count, args.phases, dense=args.dense, strict=args.strict,
-             margin=args.margin, perturbations=args.perturbations)
+             margin=args.margin, perturbations=args.perturbations, predict_order=args.predict_order,
+             fixed_additions=args.fixed_additions)

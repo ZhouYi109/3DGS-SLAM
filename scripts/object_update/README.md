@@ -455,3 +455,32 @@ evaluation only. It loads the saved maps and samples independent pose
 jitter around layout C on the 72 held-out frames using seed 25301.
 It reuses the ten object combinations and aligns depth across maps per
 pixel. Read `stress.csv` and its summary for counts against E232 and E239.
+
+## E254–E256 · Matched projection and depth-order screening
+
+With the same runtime and frozen inputs, run:
+
+```bash
+run_replacement E254 --count 234 --fixed-additions E252 --predict-order
+for item in E255:25501 E256:25601; do
+    id=${item%:*}
+    seed=${item#*:}
+    { time python -u "$root/ObjectUpdate/tum_pose_stress.py" "$root" "$runs/$id" \
+        E252 E254 --seed "$seed" --control E252 --matched E252 E254 \
+        >"$runs/$id.log" 2>&1; } 2>"$runs/$id.wall"
+done
+```
+
+E254 retains the ordered E252 addition list, requires 234 accepted pairs,
+and uses the same fitting method and training margin checks. The ranking
+adds the projected optical thickness mismatch per sampled pixel and its
+sensitivity to shifts of ±8 mm at the two depth boundaries. This probe
+only changes the ranking and does not bound physical pose errors.
+
+E255 and E256 freeze both maps and check the ordered addition list and
+unique map sizes before evaluation. Each seed perturbs the same 72 held-out
+cameras and ten object combinations around layout C. Archive `summary.json`,
+`stress.csv`, the log, and the shell timing. Counts of newly worsened and
+repaired rays use E252 as the matched control and the E232 error as the
+worsening threshold. E239 is the foreground reference. Run the existing
+nominal audit on E254 to check all three unperturbed translations and removal.
