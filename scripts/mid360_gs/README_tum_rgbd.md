@@ -130,3 +130,33 @@ python "$script" audit "$data" "$out/comparison" "$out/inputs" \
 ```
 
 The prepare stage projects the closest eight training scans plus any training scans assigned to each query by nearest time. It keeps the nearest positive camera-axis depth per pixel in the E226 range of 0.4–5 m. Three predictors receive the same target depth map. The projection baseline propagates the nearest sample up to two pixels. SPNet receives the query RGB. MapAnything also receives the three closest RGB context views and the fixed camera parameters. Padding to 644×490 preserves every sparse input and is removed when exporting predictions. The benchmark uses the unmasked neural outputs and defines coverage by finite positive depth. The comparison uses only withheld sensor-valid pixels without a projected prompt, with additional statistics on the common coverage. The timings report shared projection, model load, per-view processing and full prediction stage including file I/O separately. Paired RGB images from the held-out views serve as inference queries, and their Kinect depth files are opened exclusively by the audit.
+
+## E276 · LiDAR-VGGT on the frozen E275 inputs
+
+Place [LiDAR-VGGT](https://github.com/NorwegianSmokedSalmon/LiDAR-VGGT/tree/d25b2352354ee5b5bfbef409d5a4d72f3d6d770f) in `~/remotecode-bit/LiDAR-VGGT/upstream`. Clone the [pinned VGGT revision](https://github.com/facebookresearch/vggt/tree/a288dd0f14786c93483e45524328726ab7b1b4ce) locally and upload it with the Git metadata to `upstream/models/repos/vggt` for the upstream version check. Reuse the existing VGGT-1B checkpoint with SHA-256 `d15bf50a8615c8225ed48b51ea5cac673d82442ec0309036df555a053253afe0`. Reuse Open3D from GaME and install offline wheels under `LiDAR-VGGT/python`. Naga used `huggingface-hub` 0.34.4, `importlib-metadata` 10.2.0, `janus` 2.1.1, `scikit-learn` 1.5.2, `joblib` 1.4.2 and `threadpoolctl` 3.5.0.
+
+```bash
+root=$HOME/remotecode-bit
+method=$root/LiDAR-VGGT
+data=$root/datasets/tum/E226
+old=$data/results/E275
+out=$data/results/E276
+scripts=$root/slam-deploy/mid360_gs
+source "$root/InstantGS-repro/activate.sh"
+export PYTHONPATH="$method/upstream:$root/InstantGS-repro/python:$method/python:$root/GaME/dash-compat:$root/FastGS/python:$root/FasterGS/python:$root/InfiniSplat-v2/python:$root/GaME/python:$root/ObjectUpdate/baseline-python:$root/SGS-SLAM/python"
+export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 MKL_NUM_THREADS=4 PYTHONUNBUFFERED=1
+mkdir -p "$out"
+python "$scripts/predict_tum_lidar_vggt.py" "$data" "$old/inputs" "$out/predictions" \
+    "$root/VGGT/checkpoints/model.pt" "$method/upstream/config/config.yaml"
+python "$scripts/compare_tum_depth_completion.py" audit "$data" "$out/comparison" "$old/inputs" \
+    "projection=$old/projection" "spnet=$old/spnet" "mapanything=$old/mapanything" \
+    "lidar_vggt_baseline=$out/predictions/baseline" \
+    "lidar_vggt_correspondence=$out/predictions/correspondence"
+python "$scripts/compare_tum_depth_completion.py" audit "$data" "$out/comparison-correspondence" "$old/inputs" \
+    "projection=$old/projection" "spnet=$old/spnet" "mapanything=$old/mapanything" \
+    "lidar_vggt_correspondence=$out/predictions/correspondence"
+```
+
+Both routes reuse one VGGT forward pass per query with the same four RGB views as E275 MapAnything. Backproject the frozen Kinect prompts into the world using registered TUM intrinsics and the E226 mocap camera poses. The baseline uses the official pose Sim(3), regularized cloud Sim(3), and ICP solvers with a 2.5 cm reference voxel size and 10 cm ICP matching radius for indoor geometry. The correspondence route projects the same anchor cloud into all four cameras, uses the upstream pointmap matcher and RANSAC/Umeyama solver, and uses a 10 cm inlier radius. It keeps up to 2,000 matched pairs per view. To score each variant, reproject the aligned query pointmap into the held-out camera, keep the frontmost depth, and use the same two-pixel nearest-sample fill as the projection baseline. Failed registrations, if any, contribute zero coverage. TUM's mocap and sparse Kinect substitute for LIO and LiDAR. The test measures local metric depth reconstruction, with no trajectory estimation or global loop optimization.
+
+`diagnostics.json` records per-query anchor counts, registration status, and the combined wall time of the shared inference and both registration routes. Each route's timing assigns the full shared VGGT model load and inference to that route so it can be compared with the standalone E275 methods. The separate depth audit uses the unchanged held-out Kinect files.
