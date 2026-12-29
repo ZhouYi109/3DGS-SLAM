@@ -320,3 +320,22 @@ python "$scripts/diagnose_tum_depth_tail.py" "$data" "$out/depth-tail" \
 ```
 
 The depth diagnostic reuses the original E284 predictions and separates measured coverage from the penalty on missing rays. It reports the absolute error distribution and squared-error shares. A depth edge is a jump of at least 0.15 m between valid neighboring Kinect values, expanded by three pixels. The diagnostic stores spatial error and missing masks for the frames with the largest respective squared-error terms.
+
+## E286 · Per-ray compositing and the first main depth layer
+
+Use the fixed E284 measured-only map from repeat 3. The entry point examines the five holdout frames with the largest covered squared error and keeps alpha-qualified pixels with absolute expected-depth error above 0.50 m. It reconstructs the forward weights from the same packed gsplat tile lists, pixel footprint, alpha cutoff, and front-to-back transmittance. It checks the reconstructed expected depth and opacity against the scoring renderer before reporting results.
+
+```bash
+root=$HOME/remotecode-bit
+data=$root/datasets/tum/E226
+source "$root/FastGS/runtime.sh"
+cd "$root/InstantGS-repro/src"
+export PYTHONPATH="$root/InstantGS-repro/src:$root/InfiniSplat-v2/python:$PYTHONPATH"
+export TORCH_EXTENSIONS_DIR="$root/InfiniSplat-v2/torch_extensions"
+mkdir -p "$data/results/E286"
+python "$root/slam-deploy/mid360_gs/diagnose_tum_ray_layers.py" "$data" \
+    "$data/results/E284/repeat-3/measured_observed/point_cloud/iteration_1000/point_cloud.ply" \
+    "$data/results/E286/confirmed" 000448.png 000168.png 000160.png 000136.png 000360.png
+```
+
+The main layer is the foremost 10 cm depth window containing at least 30% of the normalized ray weight. Use its weighted median as the representative depth. The sensitivity runs use 7.5 cm with 35% and 15 cm with 25%. A Kinect-depth match means within 10 cm. The mixing category requires a match and at least 20% weight at least 25 cm from that first layer. The surface-offset categories require a main layer at least 25 cm from Kinect and under 10% weight near Kinect. The combined category also requires the expected depth to move at least 20 cm from the main layer and at least 20% weight outside the 25 cm neighborhood. The remaining rays stay unresolved. For independently supported references, reproject the Kinect depth point into the four neighboring holdout frames and require two to agree within 5 cm in a 3×3 neighborhood.
