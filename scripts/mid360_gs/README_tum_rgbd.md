@@ -365,3 +365,29 @@ python "$script" audit "$data" "$out/comparison" "$old/inputs" "spnet=$out/spnet
 ```
 
 The all-view arm writes the target depth and a separate array with three context maps per query. The context order is stored in `context-inputs/context.json`. The three context images come from training, so the original audit scores only the target. Each branch logs per-query processing wall time and its full prediction wall time. The latter includes loading the model and saving the requested outputs. The extra context projection is timed separately.
+
+## E288 · Natural depth holes with measured support in neighboring views
+
+Keep the E275 target prompts and E287 context prompts, fixed camera poses, and 72 held-out RGB images. Both models write the same four depth maps per query. SPNet processes each view independently using its own RGB and sparse prompt. MapAnything processes the four views together. Reuse the deployed weights and GPU runtime.
+
+```bash
+root=$HOME/remotecode-bit
+map=$root/MapAnything
+data=$root/datasets/tum/E226
+old=$data/results/E275/inputs
+context=$data/results/E287/context-inputs
+out=$data/results/E288
+mkdir "$out"
+script=$root/slam-deploy/mid360_gs
+ckpt=$root/Gaussian-LIC2/official/src/Gaussian-LIC/ckpt
+source "$root/InstantGS-repro/activate.sh"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+export PYTHONPATH="$root/InstantGS-repro/src:$root/InfiniSplat-v2/python:$root/FastGS/python"
+python "$script/compare_tum_depth_completion.py" predict "$data" "$out/spnet" "$old" spnet --weights "$ckpt/Large_300.pth" --spnet-source "$ckpt" --context-inputs "$context"
+export HF_HUB_OFFLINE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export PYTHONPATH="$map/upstream:$map/python:$root/InfiniSplat-v2/python:$root/FastGS/python:$root/Faster-GS/python:$root/SGS-SLAM/python"
+python "$script/compare_tum_depth_completion.py" predict "$data" "$out/mapanything" "$old" mapanything --weights "$map/weights" --dinov2-source "$map/dinov2" --context-inputs "$context"
+python "$script/audit_tum_supported_depth_holes.py" "$data" "$old" "$context" "$out/spnet" "$out/mapanything" "$out/comparison"
+```
+
+The audit first selects connected regions of at least 64 pixels whose target pixels are at least 5 pixels from a sparse prompt. A target Kinect point must project into at least one context camera with two measured points within 8 pixels and 3 cm of its projected depth. An observed nearer surface in the 3×3 projection neighborhood invalidates the correspondence. Kinect depth is used for the audit only. For valid correspondences, compare the target prediction with the context prediction transformed back to the target camera's optical-axis depth. Evaluate cross-view errors on pairs that both methods predict. Repeat the audit with 3- and 8-pixel hole thresholds and with support from two context views. The paired intervals resample blocks of six consecutive target frames.

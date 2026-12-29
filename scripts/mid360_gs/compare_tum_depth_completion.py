@@ -163,10 +163,21 @@ def predictors(method, weights, spnet_source, dinov2_source, input_info, data, c
         model.cuda().eval()
 
         @torch.inference_mode()
-        def predict(depth, row):
-            image = torch.from_numpy(rgb(row["frame"])).to("cuda").permute(2, 0, 1)[None] / 255.
+        def predict_view(depth, name):
+            image = torch.from_numpy(rgb(name)).to("cuda").permute(2, 0, 1)[None] / 255.
             anchors = torch.from_numpy(depth).to("cuda")[None, None] / 200.
             return (model(image, anchors, (anchors > 0).float())[0, 0] * 200.).float().cpu().numpy()
+
+        def predict(depth, row):
+            target = predict_view(depth, row["frame"])
+            if context_inputs is None:
+                return target
+            context_depths = np.load(context_inputs / f"{row['frame']}.npy")
+            if context_depths.shape != (3, *depth.shape):
+                raise ValueError(f"Unexpected context depth shape for {row['frame']}")
+            context = [predict_view(prompt, name)
+                       for prompt, name in zip(context_depths, row["sources"][:3])]
+            return np.stack([target, *context])
 
         return predict
 
@@ -331,8 +342,8 @@ def main():
     elif args.command == "prepare-context":
         prepare_context(args.data, args.inputs, args.output)
     elif args.command == "predict":
-        if args.context_inputs is not None and args.method != "mapanything":
-            parser.error("--context-inputs is only supported for MapAnything")
+        if args.context_inputs is not None and args.method == "projection":
+            parser.error("--context-inputs requires MapAnything or SPNet")
         predict(args)
     else:
         audit(args.data, args.inputs, args.runs, args.output)
