@@ -16,7 +16,7 @@ SURFACES = {"primary": (.10, .30), "narrow": (.075, .35), "wide": (.15, .25)}
 LABELS = ("unresolved", "mixing", "surface_offset", "both")
 
 
-def replay(meta, pixels, width):
+def ray_intersections(meta, pixels, width):
     tile_size = meta["tile_size"]
     x, y = pixels % width, pixels // width
     tile = y // tile_size * meta["tile_width"] + x // tile_size
@@ -34,14 +34,24 @@ def replay(meta, pixels, width):
     sigma = .5 * (xx * dx.square() + yy * dy.square()) + xy * dx * dy
     alpha = (meta["opacities"][ids] * torch.exp(-sigma)).clamp_max(.999)
     alpha = torch.where(inside & (sigma >= 0) & (alpha >= 1 / 255), alpha, 0.)
+    depths = meta["depths"][ids]
+    return depths, alpha, inside
+
+
+def composite(depths, alpha):
     remaining = (1. - alpha).cumprod(dim=1)
     prior = torch.cat((torch.ones_like(remaining[:, :1]), remaining[:, :-1]), dim=1)
     # gsplat excludes the contribution that first takes transmittance to 1e-4 or below.
     weights = torch.where(remaining > 1e-4, alpha * prior, 0.)
-    depths = meta["depths"][ids]
-    ordered = torch.where(inside, depths, torch.inf).contiguous()
     accumulation = weights.sum(dim=1)
     expected = (weights * depths).sum(dim=1) / accumulation.clamp_min(1e-10)
+    return weights, accumulation, expected
+
+
+def replay(meta, pixels, width):
+    depths, alpha, inside = ray_intersections(meta, pixels, width)
+    weights, accumulation, expected = composite(depths, alpha)
+    ordered = torch.where(inside, depths, torch.inf).contiguous()
     return ordered, weights, accumulation, expected
 
 

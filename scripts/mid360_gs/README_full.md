@@ -35,3 +35,16 @@ bash "$stage/run_mid360_spnet.sh" E291
 ```
 
 The test stage renders RGB and gsplat expected camera-axis depth at the same held-out cameras. It keeps measured rays separately from predicted depth and opacity. The paired audit computes depth MAE/RMSE on exactly the same measured samples covered by both maps, with alpha at least 0.5 and a finite positive depth, and reports each map's own measured-ray coverage and the size of the intersection. It also reports depth bands and alpha 0.85 as a sensitivity check. The test scores compare projected sensor observations conditioned on the fixed camera trajectory. Each branch wall clock begins before configuration and ends after testing, and the on branch includes SPNet inference and writes. Shared input preparation and the paired audit are separately timed.
+
+## E292 · Diagnose MID360 SPNet ray occlusion
+
+Use the frozen E291 maps and test-ray arrays. Stage `diagnose_mid360_spnet.py` and `diagnose_tum_ray_layers.py` together with the existing `score_tum_rgbd.py` import in a fresh directory. Load the same FastGS runtime, gsplat path and extensions as in the E291 test stage.
+
+```bash
+root=$HOME/remotecode-bit
+runs=$root/Gaussian-LIC2/runs
+python -u "$root/slam-deploy/mid360_gs/E292/diagnose_mid360_spnet.py" \
+    "$runs/E291" "$root/datasets/mid360/E038" "$runs/E292"
+```
+
+The main counterfactual reuses the CUDA rasterizer on the existing tile intersections, with zero alpha for all projected Gaussian centers at camera-axis depth below 20 m. The original full rendering is verified against the archived E291 rays and the same low-level rasterizer. A separate contribution trace reports approximate individual weights and also supports a return-relative cut for rays whose reconstructed full depth matches the renderer within 5 mm. The additive squared-error attribution compares the full-ray depth change with the far-only depth change on rays having far-only alpha at least 0.1 in both maps. The saved PLYs do not provide individual Gaussian lineage. `summary.json` gives the five largest frame-level squared-error increases and the all-ray check. `rays.csv` and `examples.json` preserve shared ray depths, optical layer statistics, and dropped coverage rays.
