@@ -12,6 +12,39 @@ which is included as part of this source code package.
 
 #include "IMU_Processing.h"
 
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+
+namespace
+{
+// Relative firing time, raw LiDAR endpoint, scan-end IMU endpoint and origin.
+// A non-finite origin means the deskew loop did not compute a firing pose.
+using RayRecord = std::array<double, 10>;
+
+void saveDeskewedRays(const char *directory, double begin, double end, const std::vector<RayRecord> &records)
+{
+  std::ostringstream stem;
+  stem << directory << "/" << std::fixed << std::setprecision(6) << end << ".rays";
+  std::ofstream stream(stem.str(), std::ios::binary);
+  const std::uint64_t count = records.size();
+  stream.write("LVORAY01", 8);
+  stream.write(reinterpret_cast<const char *>(&begin), sizeof(begin));
+  stream.write(reinterpret_cast<const char *>(&end), sizeof(end));
+  stream.write(reinterpret_cast<const char *>(&count), sizeof(count));
+  for (const auto &record : records)
+    stream.write(reinterpret_cast<const char *>(record.data()), record.size() * sizeof(record[0]));
+  stream.close();
+  if (!stream)
+    throw std::runtime_error("Failed to write deskewed LiDAR rays: " + stem.str());
+}
+} // namespace
+
 ImuProcess::ImuProcess() : Eye3d(M3D::Identity()),
                            Zero3d(0, 0, 0), b_first_frame(true), imu_need_init(true)
 {
@@ -494,6 +527,17 @@ void ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
   if (lidar_meas.lio_vio_flg == LIO)
   {
     auto it_pcl = pcl_wait_proc.points.end() - 1;
+    const char *ray_directory = std::getenv("FAST_LIVO2_DESKEWED_RAY_DIRECTORY");
+    const bool save_rays = ray_directory != nullptr && ray_directory[0] != '\0';
+    std::vector<RayRecord> rays;
+    if (save_rays)
+    {
+      const double unknown = std::numeric_limits<double>::quiet_NaN();
+      rays.reserve(pcl_wait_proc.size());
+      for (const auto &point : pcl_wait_proc.points)
+        rays.push_back({point.curvature / 1000.0, point.x, point.y, point.z,
+                        unknown, unknown, unknown, unknown, unknown, unknown});
+    }
     M3D extR_Ri(Lid_rot_to_IMU.transpose() * state_inout.rot_end.transpose());
     V3D exrR_extT(Lid_rot_to_IMU.transpose() * Lid_offset_to_IMU);
     for (auto it_kp = IMUpose.end() - 1; it_kp != IMUpose.begin(); it_kp--)
@@ -530,9 +574,23 @@ void ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
         it_pcl->y = P_compensate(1);
         it_pcl->z = P_compensate(2);
 
+        if (save_rays)
+        {
+          const V3D endpoint = Lid_rot_to_IMU * V3D(it_pcl->x, it_pcl->y, it_pcl->z) + Lid_offset_to_IMU;
+          const V3D origin = state_inout.rot_end.transpose() * (R_i * Lid_offset_to_IMU + T_ei);
+          auto &ray = rays[it_pcl - pcl_wait_proc.points.begin()];
+          for (int axis = 0; axis < 3; ++axis)
+          {
+            ray[4 + axis] = static_cast<float>(endpoint(axis));
+            ray[7 + axis] = origin(axis);
+          }
+        }
+
         if (it_pcl == pcl_wait_proc.points.begin()) break;
       }
     }
+    if (save_rays)
+      saveDeskewedRays(ray_directory, prop_beg_time, prop_end_time, rays);
     pcl_out = pcl_wait_proc;
     pcl_wait_proc.clear();
     IMUpose.clear();

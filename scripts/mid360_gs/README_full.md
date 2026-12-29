@@ -153,3 +153,46 @@ The E060 PCD export lacks point timestamps, so these centers do not recover the
 per-return emission origin. This is a projection audit with the existing scan
 reconstruction and camera poses. It does not establish first-return or optical
 visibility ground truth.
+
+## E297 · MID360 firing origins and frozen-map ray scoring
+
+Stage the local `FAST-LIVO2/src/IMU_Processing.cpp` and the four E297 scripts
+listed below in an unused Naga run's `source/` directory. The replay compiles
+two shared libraries against the installed FAST-LIVO2 and archived E036 ROS
+dependencies. It uses the E060 camera and mapper parameters and a private
+ROS master. It does not replace the existing libraries or logs.
+
+```bash
+root=$HOME/remotecode-bit
+stage=$root/FAST-LIVO2/runs/E297-replay
+scripts=$stage/source
+bash "$scripts/run_mid360_native_rays.sh" E297-replay
+g++ -std=c++17 -O3 -fopenmp -shared -fPIC \
+    "$scripts/render_native_ray_reference.cpp" -o "$stage/lib/native-ray-reference.so"
+
+source "$root/FastGS/runtime.sh"
+export PYTHONPATH="$root/InstantGS-repro/src:$root/InfiniSplat-v2/python:$root/datasets/mid360/full-python:$root/slam-deploy/mid360_gs/E291:$PYTHONPATH"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=6
+python "$scripts/validate_mid360_native_rays.py" "$root" "$stage" "$stage/verified"
+models=$root/InstantGS-repro/runs/E293-2x
+python "$scripts/score_mid360_native_rays.py" "$stage/verified" "$stage/lib/native-ray-reference.so" \
+    "$models/off/point_cloud/iteration_1000/point_cloud.ply" \
+    "$models/on/point_cloud/iteration_1000/point_cloud.ply" "$stage/score.json"
+```
+
+Each binary sidecar stores the scan times and one row per deskew-loop input
+return. A row contains the firing-time offset, raw endpoint, scan-end IMU
+endpoint, and corresponding firing origin. Validation requires a bag match
+on time and raw coordinates, a matching replay PCD row, and preservation of
+the original lidar range. The scan's first return may be compensated more
+than once by the original backward loop. Exclude that row even when its
+range passes validation. Keep the original poses for both frozen maps.
+Select at most one reference return per camera pixel, then cast the ray
+from the firing origin to the measured endpoint in world coordinates.
+
+The CPU reference renderer orders the truncated Gaussian peaks along each
+ray. Its alpha is a compositing proxy. The depth at an alpha threshold
+and the expected range share the same alpha coverage for each threshold.
+Report early, in-window, late, and missing on a fixed ray set and MAE and
+RMSE where both maps are covered. The selected tolerance windows are a
+sensitivity analysis and have no sensor-probability calibration.
