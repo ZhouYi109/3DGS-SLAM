@@ -24,6 +24,35 @@ python -u "$infini/eval_tum.py" "$data" "$infini/weights" "$infini/runs/E272-rep
     "fastgs=$root/FastGS/runs/E226/point_cloud/iteration_30000/point_cloud.ply"
 ```
 
+## E278 · Shared DA3 geometry and Gaussian depth on TUM
+
+Use the E272 runtime above and the frozen E272 submap assignment JSON. On Naga the current `eval_tum.py` is staged under `slam-deploy/infinisplat_v2`. Include `$infini` in `PYTHONPATH` so it can reuse `run.py`.
+
+```bash
+data=$root/datasets/tum/E226
+old=$data/results/E275
+out=$data/results/E278
+scripts=$root/slam-deploy
+export PYTHONPATH="$PYTHONPATH:$infini"
+export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 MKL_NUM_THREADS=4 PYTHONUNBUFFERED=1
+mkdir "$out"
+time python "$scripts/infinisplat_v2/eval_tum.py" "$data" "$infini/weights" "$out/depth" \
+    --paired-depth "$infini/runs/E272/submaps.json"
+python "$scripts/mid360_gs/compare_tum_depth_completion.py" audit "$data" "$out/comparison" "$old/inputs" \
+    "projection=$old/projection" "spnet=$old/spnet" "mapanything=$old/mapanything" \
+    "lidar_vggt_correspondence=$data/results/E276/predictions/correspondence" \
+    "vggt=$data/results/E277/vggt" "da3=$data/results/E277/da3" \
+    "infinisplat=$out/depth/infinisplat" "da3_raw=$out/depth/da3_raw" "da3_raw_2px=$out/depth/da3_raw_2px"
+python "$scripts/mid360_gs/compare_tum_depth_completion.py" audit "$data" "$out/paired" "$old/inputs" \
+    "infinisplat=$out/depth/infinisplat" "da3_raw=$out/depth/da3_raw"
+python "$scripts/mid360_gs/compare_tum_depth_completion.py" audit "$data" "$out/paired-2px" "$old/inputs" \
+    "infinisplat=$out/depth/infinisplat" "da3_raw_2px=$out/depth/da3_raw_2px"
+```
+
+The pinned release returns the back-projected points from its own DA3 ViT-Giant branch before voxel merging and attribute filtering. Project these points into the same held-out camera used by the Gaussian renderer, in the same local coordinate frame and with the same metric scale. Keep the closest positive depth per pixel; an additional readout fills gaps up to two pixels using the shared nearest-neighbor rule. Its inputs exclude the held-out RGB and Kinect measurements. The Gaussian readout uses expected depth at accumulated alpha at least 0.5. The scorer excludes the frozen Kinect prompt pixels from E275 for every method. Pairwise audit summaries compare identical supported pixels.
+
+Each paired timing charges the shared full submap forward pass, including Gaussian decoding, and adds the indicated readout time. The direct point readout does not separately measure the DA3-only model inference. The global shell wall time includes all heads, readouts, and in-process RGB and E272 depth scoring.
+
 ## MID360 deployment and evaluation
 
 Run on the existing Naga RTX 4090. The deployment root is

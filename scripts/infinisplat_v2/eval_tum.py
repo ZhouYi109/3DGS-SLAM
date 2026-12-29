@@ -13,6 +13,7 @@ import torch
 from PIL import Image
 
 from audit_tum_depth import summarize, totals
+from compare_tum_depth_completion import projection
 from infinisplat.pipeline import Pipeline
 from lpipsPyTorch import LPIPS
 from run import split_frames, transfer_cameras, write_json
@@ -54,6 +55,18 @@ def render(cloud, degree, view, intrinsic, width, height, near=.01):
                          packed=True, render_mode="RGB+ED", eps2d=.3)
 
 
+def project_raw_depth(points, view, intrinsic, width, height, scale):
+    """Z-buffer unmerged DA3 back-projections using the E272 pixel-edge convention."""
+    camera = points @ tensor(view[:3, :3]).T + tensor(view[:3, 3])
+    camera = camera[torch.isfinite(camera).all(dim=1) & (camera[:, 2] > .01 * scale)]
+    uv = (camera @ tensor(intrinsic).T)[:, :2] / camera[:, 2:]
+    inside = (uv[:, 0] >= 0) & (uv[:, 0] < width) & (uv[:, 1] >= 0) & (uv[:, 1] < height)
+    x, y = uv[inside].floor().long().T
+    depth = camera.new_full((height * width,), float("inf"))
+    depth.scatter_reduce_(0, y * width + x, camera[inside, 2], reduce="amin")
+    return torch.where(torch.isfinite(depth), depth / scale, 0.).reshape(height, width).cpu().numpy()
+
+
 def measure(gt, valid, predictions, far):
     covered = {name: valid & (alpha >= .5) & torch.isfinite(depth) & (depth > 0)
                for name, (depth, alpha) in predictions.items()}
@@ -92,13 +105,25 @@ def run(args):
         nearest = min(range(len(groups)), key=lambda i: abs(times[frame] - centers[i]))
         assignments[nearest].append(frame)
 
+    if args.paired_depth:
+        frozen = json.loads(args.paired_depth.read_text())
+        if [(item["keys"], item["tests"]) for item in frozen] != list(zip(groups, assignments)):
+            raise ValueError("Submap inputs and query assignments differ from the frozen E272 run")
     poses = camera_poses(data)
     intr, = read_intrinsics_binary(str(data / "sparse/0/cameras.bin")).values()
     fx, fy, cx, cy = intr.params
     intrinsic = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], dtype=np.float32)
+    started = perf_counter()
     pipeline = Pipeline.from_pretrained(args.weights)
+    torch.cuda.synchronize()
+    model_load_s = perf_counter() - started
     metrics = ImageMetrics(LPIPS().cuda().eval())
     args.output.mkdir(parents=True, exist_ok=False)
+    paired_s = {}
+    if args.paired_depth:
+        paired_s = dict(infinisplat=0., da3_raw=0., da3_raw_2px=0.)
+        for method in paired_s:
+            (args.output / method).mkdir()
     mapping_s = test_s = 0.
     maps, predictions = [], {}
     for index, (group, frames) in enumerate(zip(groups, assignments, strict=True)):
@@ -126,6 +151,22 @@ def run(args):
             metrics.add([(rgb.permute(2, 0, 1), color.permute(2, 0, 1))])
             predictions[frame] = ((image[0, ..., 3] / scale).cpu(), alpha[0, ..., 0].cpu())
         test_s += perf_counter() - started
+        if args.paired_depth:
+            for frame, c2w in zip(frames, local, strict=True):
+                tick = perf_counter()
+                depth, alpha = predictions[frame]
+                np.save(args.output / "infinisplat" / f"{frame}.npy", torch.where(alpha >= .5, depth, 0.).numpy())
+                paired_s["infinisplat"] += perf_counter() - tick
+                tick = perf_counter()
+                raw = project_raw_depth(result["raw_points"], np.linalg.inv(c2w),
+                                        intrinsic, intr.width, intr.height, scale)
+                raw_s = perf_counter() - tick
+                tick = perf_counter()
+                np.save(args.output / "da3_raw" / f"{frame}.npy", raw)
+                paired_s["da3_raw"] += raw_s + perf_counter() - tick
+                tick = perf_counter()
+                np.save(args.output / "da3_raw_2px" / f"{frame}.npy", projection(raw))
+                paired_s["da3_raw_2px"] += raw_s + perf_counter() - tick
         maps.append(dict(keys=group, tests=frames, gaussians=count, local_units_per_m=scale,
                          camera_fit_rmse_local=residual))
         print(f"Submap {index + 1}/{len(groups)}: {count} Gaussians, {len(frames)} tests, scale {scale:.4f}",
@@ -137,6 +178,7 @@ def run(args):
     scores = metrics.per_view_scores()
     rgb_rows = {frame: {name: float(values[i]) for name, values in scores.items()}
                 for i, frame in enumerate(predictions)}
+    render_score_rgb_s = test_s
     started = perf_counter()
     models = {name: load_cloud(Path(path)) for name, path in (pair.split("=", 1) for pair in args.models)}
     near, far = protocol["depth_range"]
@@ -175,6 +217,14 @@ def run(args):
         writer.writeheader()
         writer.writerows(rows)
     write_json(args.output / "submaps.json", maps)
+    for method, elapsed in paired_s.items():
+        shared = model_load_s + mapping_s
+        extra = render_score_rgb_s if method == "infinisplat" else 0.
+        write_json(args.output / method / "timing.json", dict(
+            frames=len(tests), model_load_s=model_load_s, shared_full_submaps_s=mapping_s,
+            render_and_rgb_s=extra, additional_readout_write_s=elapsed,
+            wall_s=shared + extra + elapsed,
+        ))
     result = dict(train=len(keys), available_train=len(training), test=len(tests), submaps=len(maps),
                   gaussians=sum(item["gaussians"] for item in maps), mapping_s=mapping_s, test_s=test_s,
                   comparison_s=compare_s, wall_s=perf_counter() - START,
@@ -189,5 +239,7 @@ if __name__ == "__main__":
     parser.add_argument("data", type=Path)
     parser.add_argument("weights", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--paired-depth", type=Path, metavar="E272_SUBMAPS_JSON",
+                        help="Validate frozen chunks and export shared DA3 and Gaussian depth")
     parser.add_argument("models", metavar="NAME=PLY", nargs="*")
     run(parser.parse_args())
