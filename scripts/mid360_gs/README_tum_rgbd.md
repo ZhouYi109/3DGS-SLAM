@@ -186,3 +186,37 @@ python "$scripts/compare_tum_depth_completion.py" audit "$data" "$out/comparison
 ```
 
 Each depth head receives the query RGB and the same three training context images used in E276, with a 518-pixel processing long side. Neither forward pass receives depth or camera poses. Resize the predicted query depth to the registered 640×480 frame and set its metric scale to the median of the sparse Kinect depth divided by prediction at the prompt pixels. This is one scalar per query with zero offset. The adapter calls the official DA3 native model and input processor directly, restoring shared tensor aliases from the checkpoint's metadata before strict loading. The depth head outputs receive no pointmap registration, pixel-wise fusion, or confidence rejection. Audit the unchanged anchor-free held-out region, and include the E276 correspondence pipeline as a reference. Timing files separate model load, four-view preprocessing and inference, and scale fitting with writes.
+
+## E279 · Frozen optimized maps on the completion mask
+
+Use the [E278 runtime](../infinisplat_v2/README.md#e278--shared-da3-geometry-and-gaussian-depth-on-tum) with the warmed gsplat extension and InstantGS source on `PYTHONPATH`. Use the saved predictions and maps from the numbered experiments.
+
+```bash
+root=$HOME/remotecode-bit
+data=$root/datasets/tum/E226
+scripts=$root/slam-deploy/mid360_gs
+old=$data/results/E275
+v=$data/results/E277
+f=$data/results/E278/steady/depth
+out=$data/results/E279
+g=$out/maps/depth
+mkdir "$out"
+python "$scripts/audit_tum_depth.py" "$data" "$out/maps" \
+    "lm=$root/lightning-lm/runs/E226-repeat/map/point_cloud.ply" \
+    "lic=$root/Gaussian-LIC2/runs/E226/map/point_cloud.ply" \
+    "instant=$root/InstantGS-repro/runs/E226-final/point_cloud/iteration_1000/point_cloud.ply" \
+    "fastgs=$root/FastGS/runs/E226/point_cloud/iteration_30000/point_cloud.ply" \
+    "lic_spnet=$root/Gaussian-LIC2/runs/E273/map/point_cloud.ply" \
+    --native "surfel=$data/results/E274/native" --export-depth
+python "$scripts/compare_tum_depth_completion.py" audit "$data" "$out/comparison" "$old/inputs" \
+    "projection=$old/projection" "spnet=$old/spnet" "mapanything=$old/mapanything" \
+    "lidar_vggt_correspondence=$data/results/E276/predictions/correspondence" \
+    "vggt=$v/vggt" "da3=$v/da3" "da3_raw=$f/da3_raw" "da3_raw_2px=$f/da3_raw_2px" \
+    "infinisplat=$f/infinisplat" "lm=$g/lm" "lic=$g/lic" "instant=$g/instant" \
+    "fastgs=$g/fastgs" "lic_spnet=$g/lic_spnet" "surfel=$g/surfel"
+python "$scripts/compare_tum_depth_completion.py" audit "$data" "$out/maps-common" "$old/inputs" \
+    "infinisplat=$f/infinisplat" "lm=$g/lm" "lic=$g/lic" "instant=$g/instant" \
+    "fastgs=$g/fastgs" "lic_spnet=$g/lic_spnet" "surfel=$g/surfel"
+```
+
+The exporter writes gsplat expected optical-axis depth for each PLY, and the saved native surface depth for Unbiased Surfel. Invalid depth or accumulated opacity below 0.5 is stored as zero. The comparison removes the E275 prompt pixels from the evaluation mask for all methods. The timed export measures loading, rendering or native cache reads, and depth writes. Mapping, historical RGB testing and rescoring are reported separately.
