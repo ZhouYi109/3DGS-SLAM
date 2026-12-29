@@ -287,3 +287,13 @@ bash "$scripts/run_tum_instant_joint_depth.sh" "$stage" "$data/results/E283/join
 The build stages a separate copy of InstantGS and compiles the CUDA extension without the viewer. In all three variants, the original RGB rasterizer and training loop manage the same batches, resolution schedule, Gaussian learning rates, density events, and EMA. The depth-enabled branches render expected camera-axis depth at the current training resolution using gsplat. A single native Adam update consumes the sum of the RGB and depth gradients. Depth gradients apply to positions, log-scale, orientation, and opacity logits. RGB also trains the color coefficients. The existing RGB-based density statistics keep their original definition. The same depth callback is called for any replayed batch after a rasterizer capacity retry.
 
 Only training frames provide targets. The sparse variant uses Kinect packet depths. The full variant adds valid SPNet predictions at other pixels. At lower resolution the nearest measured sample to each coarse pixel center takes priority, with the center-nearest SPNet prediction as the full variant's fallback. Both losses use the same alpha mask (at least 0.5), Smooth L1 transition (0.03 m), and depth weight (0.25). The run logs depth supervision coverage by stage. Per-branch total wall time covers training input load, optimization, and held-out evaluation. Building the extension, producing SPNet predictions, preparing the shared seed, and the separate common-pixel depth audit are outside the branch totals.
+
+## E284 · Measured-only initialization with training-time depth supervision
+
+Reuse the E283 CUDA build and pass `--compare-seeds` to the runner. It retrains the E283 sparse-depth control with the fused seed and trains the measured-only branch with the original Kinect seed PLY. Both branches apply the same local PCA flattening rule to their own seed neighborhoods. They use the same camera split, RGB and sparse-depth losses, and native InstantGS schedule. The final depth audit compares both new maps and the archived E283 sparse-depth map on their shared held-out Kinect pixels. The runner measures preparation of the measured-only seed separately from the training and testing wall time.
+
+```bash
+root=$HOME/remotecode-bit
+bash "$root/slam-deploy/mid360_gs/run_tum_instant_joint_depth.sh" \
+    "$root/InstantGS-repro/depth-training-e283" "$root/datasets/tum/E226/results/E284" --compare-seeds
+```

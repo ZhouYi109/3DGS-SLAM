@@ -7,8 +7,14 @@ scripts=$root/slam-deploy/mid360_gs
 instant=$root/InstantGS-repro
 stage=$1
 out=$2
-completion=$3
-seed=$data/results/E281/repeat/surface/seed
+completion_or_mode=$3
+fused_seed=$data/results/E281/repeat/surface/seed
+variants=(rgb observed full)
+if [[ $completion_or_mode == --compare-seeds ]]; then
+    variants=(fused_observed measured_observed)
+    archived=$data/results/E283/repeat/observed/point_cloud/iteration_1000/point_cloud.ply
+    test -s "$archived"
+fi
 TIMEFORMAT='%R'
 export PYTHONUNBUFFERED=1
 mkdir "$out"
@@ -19,11 +25,19 @@ mkdir "$out"
     export TORCH_EXTENSIONS_DIR="$root/InfiniSplat-v2/torch_extensions"
     { time python -c 'from gsplat.cuda._backend import _C; assert _C is not None' \
         > "$out/gsplat-warmup.log" 2>&1; } 2> "$out/gsplat-warmup.seconds"
+    if [[ $completion_or_mode == --compare-seeds ]]; then
+        { time python "$scripts/prepare_tum_surface_seed.py" "$data" "$out/measured-seed" \
+            > "$out/seed.log" 2>&1; } 2> "$out/seed.seconds"
+    fi
 )
 
 train_variant() (
     variant=$1
     target=$out/$variant
+    seed=$fused_seed
+    if [[ $variant == measured_observed ]]; then
+        seed=$out/measured-seed
+    fi
     source "$instant/activate.sh"
     cd "$stage"
     export PYTHONPATH="$stage:$root/InfiniSplat-v2/python:$root/FastGS/python:$root/FasterGS/python"
@@ -40,7 +54,7 @@ train_variant() (
         depth_args=(--training-depth "$data" --depth-report "$target/depth-training.json")
     fi
     if [[ $variant == full ]]; then
-        depth_args+=(--completion "$completion")
+        depth_args+=(--completion "$completion_or_mode")
     fi
     { time "$lib/ld-linux-x86-64.so.2" --library-path "$lib:$LD_LIBRARY_PATH" \
         "$CONDA_PREFIX/bin/python" -u "$scripts/$entry" "${depth_args[@]}" \
@@ -66,7 +80,11 @@ run_variant() {
 
 models=()
 audit=()
-for variant in rgb observed full; do
+if [[ $completion_or_mode == --compare-seeds ]]; then
+    models+=("e283_observed=$archived")
+    audit+=("e283_observed=$out/depth/depth/e283_observed")
+fi
+for variant in "${variants[@]}"; do
     mkdir "$out/$variant"
     { time run_variant "$variant"; } 2> "$out/$variant/total.seconds"
     models+=("$variant=$out/$variant/point_cloud/iteration_1000/point_cloud.ply")

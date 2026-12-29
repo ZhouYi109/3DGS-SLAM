@@ -43,6 +43,34 @@ def estimate_shapes(points):
     return planar, rotation[:, [3, 0, 1, 2]], np.sqrt(variance.clip(min=0))
 
 
+def write_seed(data, output, xyz, rgb):
+    started = perf_counter()
+    planar, rotation, spread = estimate_shapes(xyz)
+    shape_s = perf_counter() - started
+    sparse = data / "sparse/0"
+    new_sparse = output / "sparse/0"
+    new_sparse.mkdir(parents=True)
+    for name in ("cameras.bin", "images.bin"):
+        (new_sparse / name).symlink_to((sparse / name).resolve())
+    (output / "images").symlink_to((data / "images").resolve())
+    if rgb is None:
+        (new_sparse / "points3D.ply").symlink_to((sparse / "points3D.ply").resolve())
+    else:
+        store_ply(new_sparse / "points3D.ply", xyz, rgb)
+    np.savez(output / "surface.npz", xyz=xyz, planar=planar, rotation=rotation, spread=spread)
+    return int(planar.sum()), shape_s
+
+
+def prepare_measured(data, output):
+    started = perf_counter()
+    measured = fetch_ply(str(data / "sparse/0/points3D.ply")).points
+    planar, shape_s = write_seed(data, output, measured, rgb=None)
+    info = dict(spnet_frames=0, measured_seeds=len(measured), planar_seeds=planar,
+                shape_s=shape_s, wall_s=perf_counter() - started)
+    (output / "seed.json").write_text(json.dumps(info, indent=2) + "\n")
+    print(info, flush=True)
+
+
 def prepare(data, predictions, output):
     started = perf_counter()
     train = (data / "train.txt").read_text().splitlines()
@@ -91,20 +119,11 @@ def prepare(data, predictions, output):
         raise ValueError("The fused seed must retain every measured seed point")
     rgb = np.concatenate(colors)[keep]
     geometry_s = perf_counter() - started
-    planar, rotation, spread = estimate_shapes(xyz)
-    shape_s = perf_counter() - started - geometry_s
-
-    new_sparse = output / "sparse/0"
-    new_sparse.mkdir(parents=True)
-    for name in ("cameras.bin", "images.bin"):
-        (new_sparse / name).symlink_to((sparse / name).resolve())
-    (output / "images").symlink_to((data / "images").resolve())
-    store_ply(new_sparse / "points3D.ply", xyz, rgb)
-    np.savez(output / "surface.npz", xyz=xyz, planar=planar, rotation=rotation, spread=spread)
+    planar, shape_s = write_seed(data, output, xyz, rgb)
     init_info = dict(
         spnet_frames=len(depth), measured_seeds=len(measured.points), candidates=valid_candidates,
         supported_candidates=len(all_points) - len(measured.points),
-        fused_seeds=len(xyz), planar_seeds=int(planar.sum()),
+        fused_seeds=len(xyz), planar_seeds=planar,
         fusion_s=geometry_s, shape_s=shape_s, wall_s=perf_counter() - started,
     )
     (output / "seed.json").write_text(json.dumps(init_info, indent=2) + "\n")
@@ -114,7 +133,10 @@ def prepare(data, predictions, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path)
-    parser.add_argument("predictions", type=Path)
+    parser.add_argument("predictions", type=Path, nargs="?", help="omit to initialize from measured points only")
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    prepare(args.data, args.predictions, args.output)
+    if args.predictions is None:
+        prepare_measured(args.data, args.output)
+    else:
+        prepare(args.data, args.predictions, args.output)
