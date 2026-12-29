@@ -247,3 +247,47 @@ window masses are separate model diagnostics. Compare MAE/RMSE on the
 four-map common support and bootstrap temporally paired differences using
 eight-frame blocks. The pilot starts from a trained map and measures
 refinement time. Preparation and both evaluation runtimes are separate.
+
+## E299 · Exact batch prefix protection on fixed proposals
+
+The E298 free-space branch provides the reference and the E298 window branch
+provides the alternate parameters. Stage `select_mid360_ray_edits.py` with the
+updated E298 Python scripts and native reference source. Recompile the
+shared library to include the reusable candidate tree. Use the root,
+runtime, camera paths, E293 directory, and exports shown above.
+
+```bash
+reference=$root/FAST-LIVO2/runs/E298
+stage=$root/FAST-LIVO2/runs/E299
+scripts=$stage/source
+export PYTHONPATH="$scripts:$PYTHONPATH"
+g++ -O3 -std=c++17 -fopenmp -shared -fPIC \
+    "$scripts/render_native_ray_reference.cpp" -o "$stage/rays.so"
+python "$scripts/select_mid360_ray_edits.py" "$packets" "$reference/verified" \
+    "$reference/pilot/free/map.ply" "$reference/pilot/window/map.ply" \
+    "$stage/rays.so" "$stage/edit"
+python "$scripts/score_mid360_ray_window.py" "$cameras" "$packets" \
+    "$reference/verified" "$reference/pilot/free/map.ply" "$stage/rays.so" "$reference/pilot" \
+    "$e293/regions.npz" "$stage/assessment" --manifest "$stage/edit/manifest.json"
+```
+
+Sort reference centers by Morton code and group them into packets of 16.
+Each proposal substitutes all center, scale and opacity values in its
+packet. Select proposals against 128 verified rays per frame. Reserve every
+fourth 40-frame block of the training sequence for a separate diagnostic.
+Protect reference rays that reach the measured window with prefix
+transmittance above one half and conditional window mass at least one
+half. The maximum additional prefix thickness on each such ray is 0.02.
+Both values are fixed proxy thresholds.
+
+The candidate index covers the union of both maps' Gaussian bounds. The
+prefix and window thickness differences are additive across groups. The
+positive-envelope branch bounds every subset of its selected groups. The
+signed branch checks only the final indivisible batch and permits signed
+compensation. Both progressively remove proposals responsible for excess
+on protected rays. Ranking controls use the same candidate source and edit
+counts. Report protection on both selection rays and excluded training
+blocks, then run the independent E298 camera and native ray evaluations
+on the original holdout. The block diagnostic shares the earlier maps'
+training history. The prefix guarantee applies only to the measured
+selection rays and the chosen optical-thickness proxy.

@@ -38,7 +38,12 @@ def error_table(truth, predictions, coverages, regions, frames, draw):
             )
             sums[name] = [np.bincount(selected_frame, weights=err**p, minlength=draw.shape[1])
                           for p in (1, 2)]
-        for a, b in (("input", "base"), ("base", "free"), ("base", "window"), ("free", "window")):
+        comparison = (("input", "base"), ("base", "free"), ("base", "window"), ("free", "window"),
+                      ("free", "rank"), ("free", "box"), ("free", "joint"), ("rank", "joint"),
+                      ("rank_box", "box"), ("box", "joint"))
+        for a, b in comparison:
+            if a not in predictions or b not in predictions:
+                continue
             report["paired"][f"{b}_minus_{a}"] = [
                 np.percentile(((sums[b][p-1][draw[bootstrap]].sum(1)/denominator[bootstrap])**(1/p) -
                                (sums[a][p-1][draw[bootstrap]].sum(1)/denominator[bootstrap])**(1/p))*100,
@@ -136,6 +141,8 @@ def run(args):
     start = perf_counter()
     _, test = read_split(args.packets)
     models = {"input": args.model, **{key: args.pilot / key / "map.ply" for key in MODES}}
+    if args.manifest is not None:
+        models = {key: Path(path) for key, path in json.loads(args.manifest.read_text()).items()}
     output = args.output
     output.mkdir(parents=True, exist_ok=False)
     paths = {key: output / key for key in models}
@@ -154,4 +161,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("cameras", "packets", "rays", "model", "library", "pilot", "regions", "output"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--manifest", type=Path)
     run(parser.parse_args())

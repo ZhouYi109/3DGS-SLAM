@@ -187,10 +187,18 @@ extern "C" void render_native_rays(const double *parameters, const double *aabbs
     }
 }
 
-// Two passes: count candidates per ray, then fill disjoint CSR rows.
-extern "C" void native_ray_candidates(const double *aabbs, int gaussians,
-                                      const double *rays, int count, std::int64_t *offsets, int *ids) {
-    Tree tree(nullptr, aabbs, gaussians);
+extern "C" void *make_native_candidate_tree(const double *aabbs, int gaussians) {
+    return new Tree(nullptr, aabbs, gaussians);
+}
+
+extern "C" void release_native_candidate_tree(void *index) {
+    delete static_cast<const Tree *>(index);
+}
+
+// Reuse the same frozen tree for counting and filling every CSR batch.
+extern "C" void native_ray_candidates(const void *index, const double *rays, int count,
+                                      std::int64_t *offsets, int *ids) {
+    const auto &tree = *static_cast<const Tree *>(index);
     #pragma omp parallel
     {
         std::vector<int> stack;

@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 from time import perf_counter
+import weakref
 
 import numpy as np
 from PIL import Image
@@ -41,35 +42,52 @@ def tolerance(ranges):
 
 
 class CandidateBoxes:
-    def __init__(self, library, xyz, rotation, scale, motion=0., scale_growth=1.):
+    def __init__(self, library, xyz, rotation, scale, motion=0., scale_growth=1., alternative=None):
         self.library = ctypes.CDLL(str(library.resolve()))
         search = self.library.native_ray_candidates
         matrix = np.ctypeslib.ndpointer(dtype=np.float64, ndim=2, flags="C_CONTIGUOUS")
-        search.argtypes = [matrix, ctypes.c_int, matrix, ctypes.c_int,
+        search.argtypes = [ctypes.c_void_p, matrix, ctypes.c_int,
                            ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int)]
         search.restype = None
         self.search = search
+        create = self.library.make_native_candidate_tree
+        create.argtypes = [matrix, ctypes.c_int]
+        create.restype = ctypes.c_void_p
+        release = self.library.release_native_candidate_tree
+        release.argtypes = [ctypes.c_void_p]
+        release.restype = None
         extent = motion + SUPPORT * np.linalg.norm(rotation * (scale[:, None, :]*scale_growth), axis=2)
-        self.bounds = np.column_stack((xyz-extent, xyz+extent))
+        lo, hi = xyz-extent, xyz+extent
+        if alternative is not None:
+            other_xyz, other_rotation, other_scale = alternative
+            other_extent = SUPPORT * np.linalg.norm(other_rotation*other_scale[:, None, :], axis=2)
+            lo, hi = np.minimum(lo, other_xyz-other_extent), np.maximum(hi, other_xyz+other_extent)
+        self.bounds = np.column_stack((lo, hi))
         if not len(self.bounds) or not np.isfinite(self.bounds).all():
             raise ValueError("Invalid Gaussian candidate bounds")
+        self.index = create(self.bounds, len(self.bounds))
+        # The C++ tree borrows the box storage for its lifetime.
+        self.cleanup = weakref.finalize(self, self._release, release, self.index, self.bounds)
+
+    @staticmethod
+    def _release(release, index, _bounds):
+        release(index)
 
     def pairs(self, beams):
         queries = np.ascontiguousarray(beams.copy(), dtype=np.float64)
         queries[:, 6] += tolerance(queries[:, 6])
         offsets = np.empty(len(beams)+1, dtype=np.int64)
         pointer = offsets.ctypes.data_as(ctypes.POINTER(ctypes.c_int64))
-        self.search(self.bounds, len(self.bounds), queries, len(queries), pointer, None)
+        self.search(self.index, queries, len(queries), pointer, None)
         ids = np.empty(offsets[-1], dtype=np.int32)
         if len(ids):
-            self.search(self.bounds, len(self.bounds), queries, len(queries), pointer,
-                        ids.ctypes.data_as(ctypes.POINTER(ctypes.c_int)))
+            self.search(self.index, queries, len(queries), pointer, ids.ctypes.data_as(ctypes.POINTER(ctypes.c_int)))
         ray_ids = np.repeat(np.arange(len(beams), dtype=np.int32), np.diff(offsets))
         return np.column_stack((ray_ids, ids))
 
 
-def optical_thickness(beam, pair, center, scale, rotation, opacity):
-    """Sum compact Gaussian line integrals before and within the measured interval."""
+def pair_optical_thickness(beam, pair, center, scale, rotation, opacity):
+    """Integrate each compact Gaussian before and within the measured interval."""
     ids, gaussians = pair.T
     origin, direction, depth = beam[ids, :3], beam[ids, 3:6], beam[ids, 6]
     local = rotation[gaussians].transpose(1, 2)
@@ -90,10 +108,14 @@ def optical_thickness(beam, pair, center, scale, rotation, opacity):
         clipped = torch.minimum(torch.maximum(coordinate, -support), support)
         return .5*torch.erf(clipped/math.sqrt(2.))
 
-    before = amplitude*(cdf(depth-margin) - cdf(NEAR))
-    within = amplitude*(cdf(depth+margin)-cdf(depth-margin))
+    lo, hi, start = cdf(depth-margin), cdf(depth+margin), cdf(NEAR)
+    return amplitude[:, None]*torch.stack((lo-start, hi-lo), dim=1)
+
+
+def optical_thickness(beam, pair, center, scale, rotation, opacity):
+    contributions = pair_optical_thickness(beam, pair, center, scale, rotation, opacity)
     return torch.zeros((len(beam), 2), device=beam.device, dtype=beam.dtype).index_add(
-        0, ids, torch.stack((before, within), dim=1))
+        0, pair[:, 0], contributions)
 
 
 def project_targets(packet, height, width, stride):
