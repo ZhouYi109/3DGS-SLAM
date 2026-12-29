@@ -291,3 +291,42 @@ blocks, then run the independent E298 camera and native ray evaluations
 on the original holdout. The block diagnostic shares the earlier maps'
 training history. The prefix guarantee applies only to the measured
 selection rays and the chosen optical-thickness proxy.
+
+## E300 · Repair proposals using hit and free-space evidence
+
+Stage the E300 proposal generator, E299 selector, and E298 training and
+scoring helpers. Use the same runtime, camera paths and packet preparation
+as above. The E299 reusable-tree library and the E298 PLYs can be reused.
+
+```bash
+stage=$root/FAST-LIVO2/runs/E300
+scripts=$stage/source
+e298=$root/FAST-LIVO2/runs/E298
+e299=$root/FAST-LIVO2/runs/E299
+export PYTHONPATH="$scripts:$PYTHONPATH"
+python "$scripts/generate_mid360_ray_edits.py" "$packets" "$e298/verified" \
+    "$e298/pilot/free/map.ply" "$e298/pilot/window/map.ply" \
+    "$e299/edit-reuse/joint.ply" "$e299/edit-reuse/accepted.npz" \
+    "$e299/rays-reuse.so" "$stage/edit"
+python "$scripts/score_mid360_ray_window.py" "$cameras" "$packets" \
+    "$e298/verified" "$e298/pilot/free/map.ply" "$e299/rays-reuse.so" "$e298/pilot" \
+    "$e293/regions.npz" "$stage/assessment" --manifest "$stage/edit/manifest.json"
+```
+
+Use E299's ranking group identities and training ray split. Each group
+picks its strongest excess prefix on a protected training ray and its
+greatest isolated hit benefit on a training ray. Subtract the component
+of the prefix gradient parallel to the hit-window gradient before each
+repair step. When the two gradients leave no useful tangent, use the
+prefix gradient alone. Keep the final displacement within the original
+proposal's normalized group norm. Run three relinearizations and an exact
+prefix check with backtracking. Revert a group if the line search fails.
+
+Compare the raw direction, per-group uniform shrinking, and the repaired
+direction on exactly the same nonzero groups. Match the normalized step
+norm of the two adjusted versions group by group. The manifest also
+includes the free-space map, the full hit-window map, and E299's signed
+batch selection with its original edit budget. Report witness feasibility,
+cross-ray transfer, and RGB and geometric holdout metrics separately.
+A selected witness passing the physical proxy check does not protect
+every other ray that intersects the same group.

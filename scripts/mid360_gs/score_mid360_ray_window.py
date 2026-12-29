@@ -40,7 +40,8 @@ def error_table(truth, predictions, coverages, regions, frames, draw):
                           for p in (1, 2)]
         comparison = (("input", "base"), ("base", "free"), ("base", "window"), ("free", "window"),
                       ("free", "rank"), ("free", "box"), ("free", "joint"), ("rank", "joint"),
-                      ("rank_box", "box"), ("box", "joint"))
+                      ("rank_box", "box"), ("box", "joint"), ("free", "repair"),
+                      ("raw", "repair"), ("shrink", "repair"), ("joint", "repair"))
         for a, b in comparison:
             if a not in predictions or b not in predictions:
                 continue
