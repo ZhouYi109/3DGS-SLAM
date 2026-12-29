@@ -5,6 +5,7 @@ from pathlib import Path
 from time import perf_counter
 
 import numpy as np
+from scipy.spatial import cKDTree
 import torch
 
 from audit_mid360_instant import edge_sides
@@ -12,7 +13,7 @@ from score_mid360_lidar import read_split, render, write_json
 from score_mid360_native_rays import renderer
 from score_tum_rgbd import load_cloud, tensor
 from train_mid360_ray_window import (CandidateBoxes, MODES, matrix_from_scene, optical_thickness,
-                                     read_rays, tolerance)
+                                     read_rays, SUPPORT, tolerance)
 
 
 def error_table(truth, predictions, coverages, regions, frames, draw):
@@ -41,7 +42,12 @@ def error_table(truth, predictions, coverages, regions, frames, draw):
         comparison = (("input", "base"), ("base", "free"), ("base", "window"), ("free", "window"),
                       ("free", "rank"), ("free", "box"), ("free", "joint"), ("rank", "joint"),
                       ("rank_box", "box"), ("box", "joint"), ("free", "repair"),
-                      ("raw", "repair"), ("shrink", "repair"), ("joint", "repair"))
+                      ("raw", "repair"), ("shrink", "repair"), ("joint", "repair"),
+                      ("free", "moment"), ("free", "plane"), ("free", "projected"), ("free", "opacity"),
+                      ("free", "footprint"), ("moment", "footprint"), ("plane", "footprint"),
+                      ("projected", "footprint"), ("opacity", "footprint"), ("free", "balanced"),
+                      ("prune", "moment"), ("prune", "balanced"), ("moment", "balanced"),
+                      ("balanced_opacity", "balanced"), ("footprint", "balanced"))
         for a, b in comparison:
             if a not in predictions or b not in predictions:
                 continue
@@ -73,7 +79,7 @@ def camera_audit(original_regions, outputs, names, draw):
 
 
 @torch.inference_mode()
-def native_audit(verified, names, models, library, draw):
+def native_audit(verified, names, models, library, draw, merge_support=None):
     beams, border = [], []
     for name in names:
         path = verified / (name + ".npz")
@@ -122,8 +128,25 @@ def native_audit(verified, names, models, library, draw):
 
     region = dict(all=np.ones(len(gt), dtype=bool), near=gt<5, far=gt>=20, foreground=layer==1,
                   background=layer==2, far_background=(gt>=20) & (layer==2))
+    if merge_support is not None:
+        with np.load(merge_support) as fixture:
+            xyz, radius = fixture["xyz"], fixture["radius"]
+        endpoint = rays[:,:3] + gt[:,None]*rays[:,3:6]
+        distance, _ = cKDTree(xyz).query(endpoint, workers=6)
+        region["merge_surface"] = distance <= .12
+        eye = np.broadcast_to(np.eye(3), (len(xyz),3,3))
+        extent = np.repeat((radius/SUPPORT)[:,None],3,axis=1)
+        bounds = CandidateBoxes(library, xyz, eye, extent)
+        eligible = np.zeros(len(rays), dtype=bool)
+        for row in range(0, len(rays), 8192):
+            links = bounds.pairs(rays[row:row+8192])
+            eligible[row+links[:,0]] = True
+        region["merge_frustum"] = eligible
+        region["merge_background"] = eligible & (layer==2)
     result = error_table(gt, prediction, coverage, region, frame, draw)
     for key, mask in region.items():
+        if not mask.any():
+            continue
         for name, (pre, hit, mass) in diagnostics.items():
             signed = prediction[name][mask]-gt[mask]
             cov = coverage[name][mask]
@@ -154,7 +177,7 @@ def run(args):
         render(args.packets, args.cameras, model, paths[key])
     camera = camera_audit(args.regions, paths, test, draw)
     write_json(output / "camera.json", camera)
-    native = native_audit(args.rays, test, models, args.library, draw)
+    native = native_audit(args.rays, test, models, args.library, draw, args.merge_support)
     write_json(output / "summary.json", dict(camera=camera, native=native, wall_s=perf_counter()-start))
 
 
@@ -163,4 +186,5 @@ if __name__ == "__main__":
     for key in ("cameras", "packets", "rays", "model", "library", "pilot", "regions", "output"):
         parser.add_argument(key, type=Path)
     parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--merge-support", type=Path)
     run(parser.parse_args())

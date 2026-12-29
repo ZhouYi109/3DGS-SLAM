@@ -328,5 +328,50 @@ norm of the two adjusted versions group by group. The manifest also
 includes the free-space map, the full hit-window map, and E299's signed
 batch selection with its original edit budget. Report witness feasibility,
 cross-ray transfer, and RGB and geometric holdout metrics separately.
-A selected witness passing the physical proxy check does not protect
+A selected witness passing the optical-thickness proxy check does not protect
 every other ray that intersects the same group.
+
+## E301 · True two-to-one merging on LiDAR-supported surfaces
+
+Stage `merge_mid360_surfaces.py` with the E298 camera and native score
+helpers. Use the same E298 ray directory and free-space PLY, and the
+reusable candidate tree from E299. The local scoring mask is frozen by
+the merged pairs, independently of the candidate variant.
+
+```bash
+stage=$root/FAST-LIVO2/runs/E301
+scripts=$stage/source
+e298=$root/FAST-LIVO2/runs/E298
+e299=$root/FAST-LIVO2/runs/E299
+export PYTHONPATH="$scripts:$PYTHONPATH"
+python "$scripts/merge_mid360_surfaces.py" "$packets" "$e298/verified" \
+    "$e298/pilot/free/map.ply" "$e299/rays-reuse.so" "$stage/edit"
+python "$scripts/score_mid360_ray_window.py" "$cameras" "$packets" \
+    "$e298/verified" "$e298/pilot/free/map.ply" "$e299/rays-reuse.so" "$e298/pilot" \
+    "$e293/regions.npz" "$stage/assessment" --manifest "$stage/edit/manifest.json" \
+    --merge-support "$stage/edit/merge_support.npz"
+```
+
+Alternate 12-frame training blocks between planes fitted from unthinned
+verified returns. Geometric agreement requires support in both folds
+from multiple scans, plane alignment, small plane separation and
+overlapping donors. Freeze disjoint pairs and require the pair's
+old hit-window contribution on at least two sampled rays in each fold.
+Record separate per-donor observability. The camera and native tests
+remain on the original 166 holdout frames.
+
+Compare weaker donor deletion, three-dimensional moment matching, an
+anchor-based planar refit, and planar projection of the matched moments.
+The latter is the starting point for the ray-footprint fit. Fit the new
+Gaussian's measured hit and prefix optical thickness against the sum of
+both donors. Keep the center on the fitted plane, with bounded tangent
+center and shape updates. Compare opacity-only and joint tangent/opacity
+updates. The balanced variant gives equal weight within a pair to rays
+with an original window contribution and other rays in the broad phase.
+Determine both strata from the unedited pair. The normal thickness uses
+both folds' plane residuals. Fit the remaining parameters on fold A.
+Fold B contributes to pair eligibility and is reused for transfer
+diagnostics. Report whole-map scores
+and scores on held-out returns within 12 cm of a pair center. Camera
+appearance stays fixed during fitting, with identical blended SH for
+all merged replacements.
