@@ -1,0 +1,165 @@
+--- a/instantgs/training/adam.h
++++ b/instantgs/training/adam.h
+@@ -96,6 +96,7 @@
+ 	EmaResidual* ema_opacity;
+ 	EmaResidual* ema_scaling;
+ 	float ema_weight;
++	const float* depth_gradients; // [P, 11]: xyz, log scale, quaternion, opacity logit.
+ };
+ 
+ namespace ADAM
+--- a/instantgs/training/execution.h
++++ b/instantgs/training/execution.h
+@@ -2,6 +2,7 @@
+ #include <ATen/core/Tensor.h>
+ #include <array>
+ #include <cstdint>
++#include <functional>
+ #include <initializer_list>
+ #include <vector>
+ #include "common/batch.h"
+@@ -118,6 +119,7 @@
+ 	launch_graph::List list;
+ 	ReplayLog replay;
+ 	launch_graph::Graph graph;
++	std::function<at::Tensor(int64_t, const TrainingSceneArgs&)> depth_gradient;
+ };
+ 
+ void DrainPairCountsCUDA(Execution& execution);
+@@ -148,4 +150,4 @@
+ TrainingForwardStatistics geometryStatistics(const at::Tensor& geomBuffer, const at::Tensor& cov2D_depth, int B, int P);
+ at::Tensor projectedGradTensor(const at::Tensor& projected_grads, int64_t views, int64_t points);
+ void backwardAndApplyAdam(Execution& execution, const ForwardContext& c, const at::Tensor& projected_grad_tensor,
+-	const at::Tensor& raster_gradient, Optimizer& optimizer);
++	const at::Tensor& raster_gradient, Optimizer& optimizer, int64_t iteration);
+--- a/instantgs/training/train_step.cpp
++++ b/instantgs/training/train_step.cpp
+@@ -40,7 +40,7 @@
+   ++execution.list.count;
+   logTrainingLoss(execution, call, loss_record, targets, pixels.gradient_px2, pixels.gradient);
+ 
+-  backwardAndApplyAdam(execution, render_pkg.context, render_pkg.projected_grads, pixels.gradient, optimizer);
++  backwardAndApplyAdam(execution, render_pkg.context, render_pkg.projected_grads, pixels.gradient, optimizer, iteration);
+   if (camera_batch.freq_cameras) {
+     const auto& context = render_pkg.context;
+     const int B = static_cast<int>(context.draw.tan_fovx.size());
+--- a/instantgs/training/execution.cpp
++++ b/instantgs/training/execution.cpp
+@@ -163,7 +163,7 @@
+ 	c.checkpoint = optimizer.bindStep(c.bind);
+ 	auto forward = trainingForward(execution, c, true);
+ 	execution.list.append(c.loss);
+-	backwardAndApplyAdam(execution, forward.context, forward.projected_grads, c.raster_gradient, optimizer);
++	backwardAndApplyAdam(execution, forward.context, forward.projected_grads, c.raster_gradient, optimizer, c.bind.step);
+ 	if (c.stats_records > 0)
+ 	{
+ 		launch_graph::List stats;
+--- a/instantgs/tensors.cpp
++++ b/instantgs/tensors.cpp
+@@ -333,7 +333,7 @@
+ }
+ 
+ void backwardAndApplyAdam(Execution& execution, const ForwardContext& c, const at::Tensor& projected_grad_tensor,
+-	const at::Tensor& raster_gradient, Optimizer& optimizer)
++	const at::Tensor& raster_gradient, Optimizer& optimizer, int64_t iteration)
+ {
+ 	launch_graph::List& chain = execution.list;
+ 	const TrainingSceneArgs& s = c.scene;
+@@ -344,6 +344,15 @@
+ 	const int H = d.image_height;
+ 	const int W = d.image_width;
+ 
++	// This also runs during overflow replay, with the corresponding camera batch and restored geometry.
++	const auto depth = execution.depth_gradient ? execution.depth_gradient(iteration, s) : at::Tensor{};
++	if (depth.defined())
++	{
++		TORCH_CHECK(depth.device() == s.means3D.device() && depth.scalar_type() == at::kFloat &&
++			depth.dim() == 2 && depth.size(0) == P && depth.size(1) == 11 && depth.is_contiguous(),
++			"depth gradient must be contiguous float32 [points, 11] on the training device");
++		optimizer.step.depth_gradients = depth.data_ptr<float>();
++	}
+ 	const bool graph = backwardJoinsPendingForward(execution, B);
+ 	if (!graph)
+ 	{
+--- a/instantgs/interface/training.cpp
++++ b/instantgs/interface/training.cpp
+@@ -96,6 +96,12 @@
+     .def_property_readonly("state_buffer_bytes", [](const TrainingState&) { return StateBufferBytesCUDA(); })
+     .def_readonly("structure_tensor_time_sec", &TrainingState::structure_tensor_time_sec)
+     .def("train_step", &TrainingState::train_step, py::arg("iteration"))
++    .def("set_depth_gradient", [](TrainingState& state, py::function callback) {
++      state.execution.depth_gradient = [callback = std::move(callback)](int64_t iteration,
++          const TrainingSceneArgs& scene) {
++        return callback(iteration, scene.means3D, scene.scales, scene.rotations, scene.opacity).cast<at::Tensor>();
++      };
++    })
+     .def("densify_and_prune", &TrainingState::densify_and_prune, py::arg("iteration"))
+     .def("finalize_training", &TrainingState::finalize_training)
+     .def("release_buffers", &TrainingState::release_buffers);
+--- a/instantgs/rasterizer/backward_step.cu
++++ b/instantgs/rasterizer/backward_step.cu
+@@ -249,7 +249,15 @@
+ 		rotation_raw = loadRotation(rotations, idx);
+ 		mean = means[idx];
+ 	}
+-	const bool skip_main_update = visible_any && step.sparse != 0
++	const float* depth = valid && step.depth_gradients ? step.depth_gradients + (size_t)idx * 11 : nullptr;
++	bool has_depth = false;
++	if (depth)
++	{
++		#pragma unroll
++		for (int i = 0; i < 11; ++i)
++			has_depth |= depth[i] != 0.0f;
++	}
++	const bool skip_main_update = !has_depth && visible_any && step.sparse != 0
+ 		&& renderGradientIsZero<B>(reinterpret_cast<const float*>(dL_dmean2D_conic_color), P, idx, visible_views);
+ 	mat3 R;
+ 	GaussianActivations activations{};
+@@ -297,14 +305,25 @@
+ 		stats.ever_visible = 1;
+ 		step.densification_stats[idx] = stats;
+ 	}
+-	if (visible_any && !skip_main_update)
++	if (has_depth)
++	{
++		mean_grad.x += depth[0];
++		mean_grad.y += depth[1];
++		mean_grad.z += depth[2];
++	}
++	if ((visible_any || has_depth) && !skip_main_update)
+ 		result.mean_gradient = mean_grad;
+ 
+-	const bool update = valid && (step.sparse == 0 || visible_any) && !skip_main_update;
++	const bool update = valid && (step.sparse == 0 || visible_any || has_depth) && !skip_main_update;
+ 	vec3 grad_scale(0.f);
+ 	vec4 grad_rotation(0.f);
+ 	if (update && visible_any)
+ 		scaleRotationGrad(activations, R, grad_scaled_rotation, grad_scale, grad_rotation);
++	if (has_depth)
++	{
++		grad_scale += vec3(depth[3], depth[4], depth[5]);
++		grad_rotation = vec4(grad_rotation.x + depth[6], grad_rotation.y + depth[7], grad_rotation.z + depth[8], grad_rotation.w + depth[9]);
++	}
+ 	float* scale_warp = scale_gradient_warp[warp];
+ 	float* rotation_warp = rotation_gradient_warp[warp];
+ 	stageWarpGradient<3>(scale_warp, lane, {grad_scale.x, grad_scale.y, grad_scale.z});
+@@ -334,9 +353,7 @@
+ 	const unsigned int color_views = update_self ? visible_views : 0u;
+ 	const bool warp_update_color = __any_sync(kFullMask, update_self);
+ 	const vec3 pos(mean.x, mean.y, mean.z);
+-	vec3 xyz_accum(0.f);
+-	if (visible_any)
+-		xyz_accum = vec3(covariance.mean_gradient.x, covariance.mean_gradient.y, covariance.mean_gradient.z);
++	vec3 xyz_accum(covariance.mean_gradient.x, covariance.mean_gradient.y, covariance.mean_gradient.z);
+ 	constexpr int EARLY = B < 4 ? B : 4;
+ 	vec3 color_gradient[EARLY];
+ 	#pragma unroll
+@@ -422,6 +439,8 @@
+ 		const float sig = sigmoidApprox(raw);
+ 		const float accumulated = visible_any ? dL_dopacity[idx] : 0.0f;
+ 		opacity_gradient = accumulated * (1.0f - sig) * sig;
++		if (step.depth_gradients)
++			opacity_gradient += step.depth_gradients[(size_t)idx * 11 + 10];
+ 		if (step.entropy_weight != 0.0f)
+ 			opacity_entropy = opacityEntropy<B>(step, sig, raw, visible_views).gradient;
+ 	}

@@ -269,3 +269,21 @@ bash "$root/slam-deploy/mid360_gs/run_tum_instant_depth.sh" \
 All refinements optimize Gaussian centers for one pass through the 499 native-resolution training frames, with four views per step (125 steps). The same fixed order, RGB loss, and optimizer settings apply to RGB-only, observed-depth and full-depth variants. The observed-depth variant reads only registered Kinect samples from the original training packets. The full-depth variant uses every finite SPNet prediction in the 0.4–5 m range, with measured samples replacing predictions at their pixels. Depth supervision uses alpha-normalized camera-axis depth with alpha at least 0.5 and a smooth L1 loss (3 cm transition, shared coefficient 0.25). The full-depth loss averages over the union of observed and completed pixels. Colors, rotations, scales, opacity, and Gaussian count are held fixed.
 
 The official InstantGS CUDA optimizer runs the initial stage, and the short continuation uses the existing differentiable gsplat renderer. The runner measures fresh all-frame SPNet computation separately. Each continuation records its wall time from the common checkpoint through refinement and testing. The held-out RGB and Kinect evaluation uses E281's camera split and E275's common-pixel mask.
+
+## E283 · Depth supervision inside the InstantGS training loop
+
+Upload the gradient patch, build script, training entry point, and runner to `~/remotecode-bit/slam-deploy/mid360_gs`. Use the E281 repeat surface seed and the full training-frame SPNet predictions from E282.
+
+```bash
+root=$HOME/remotecode-bit
+scripts=$root/slam-deploy/mid360_gs
+data=$root/datasets/tum/E226
+stage=$root/InstantGS-repro/depth-training-e283
+bash "$scripts/build_instantgs_depth.sh" "$stage"
+bash "$scripts/run_tum_instant_joint_depth.sh" "$stage" "$data/results/E283/joint" \
+    "$data/results/E282-final/spnet"
+```
+
+The build stages a separate copy of InstantGS and compiles the CUDA extension without the viewer. In all three variants, the original RGB rasterizer and training loop manage the same batches, resolution schedule, Gaussian learning rates, density events, and EMA. The depth-enabled branches render expected camera-axis depth at the current training resolution using gsplat. A single native Adam update consumes the sum of the RGB and depth gradients. Depth gradients apply to positions, log-scale, orientation, and opacity logits. RGB also trains the color coefficients. The existing RGB-based density statistics keep their original definition. The same depth callback is called for any replayed batch after a rasterizer capacity retry.
+
+Only training frames provide targets. The sparse variant uses Kinect packet depths. The full variant adds valid SPNet predictions at other pixels. At lower resolution the nearest measured sample to each coarse pixel center takes priority, with the center-nearest SPNet prediction as the full variant's fallback. Both losses use the same alpha mask (at least 0.5), Smooth L1 transition (0.03 m), and depth weight (0.25). The run logs depth supervision coverage by stage. Per-branch total wall time covers training input load, optimization, and held-out evaluation. Building the extension, producing SPNet predictions, preparing the shared seed, and the separate common-pixel depth audit are outside the branch totals.
