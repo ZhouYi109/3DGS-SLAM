@@ -120,3 +120,36 @@ It uses the intersection of all twelve maps at alpha 0.5, the E293 sensor-define
 and per-map coverage measured before intersection. E295 wall time excludes cached seed
 generation and cached SPNet inference. The first E293 A and B runs include their corresponding
 preparation. All repeats exclude shared conversion and paired scoring.
+
+## E296 · MID360 LiDAR and camera visibility agreement
+
+Place `audit_mid360_visibility.py`, `summarize_mid360_visibility.py`,
+`prepare_mid360_deskewed.py` and `score_mid360_lidar.py` together on Naga.
+Use the E291 depth packets, the E038 fixed poses, and the E060 scans. The
+full-python directory provides SciPy and the YAML reader.
+
+```bash
+root=$HOME/remotecode-bit
+scripts=$root/slam-deploy/mid360_gs/E293
+source "$root/FastGS/runtime.sh"
+export PYTHONPATH="$root/datasets/mid360/full-python:$PYTHONPATH"
+python "$scripts/audit_mid360_visibility.py" "$root/datasets/mid360/E038" \
+    "$root/Gaussian-LIC2/runs/E291/input" "$root/FAST-LIVO2/runs" "$root/datasets/mid360/E296"
+cd "$root/InstantGS-repro/runs"
+python "$scripts/summarize_mid360_visibility.py" "$root/datasets/mid360/E296" \
+    --score-radius 12 \
+    --baselines E293-2x E293-repeat-2 E293-repeat-3 \
+    --experiments E295 E295-repeat-2 E295-repeat-3
+```
+
+Use two training scans before and two after each held-out scan, within 0.35 seconds.
+Each pair produces a separate triangulation using only measured endpoints. Retain
+triangles with all vertices near the query at 2, 4, 6, 8, 12, 16 or 24 pixels and reject large depth
+spans. Supported means both surfaces are within the same depth tolerance of the
+return. Possible occlusion means both estimates agree on a nearer surface. Other
+cases remain unknown. No held-out scan provides a triangle. The LiDAR centers
+at the two reference poses and their midpoint are origin sensitivity checks.
+The E060 PCD export lacks point timestamps, so these centers do not recover the
+per-return emission origin. This is a projection audit with the existing scan
+reconstruction and camera poses. It does not establish first-return or optical
+visibility ground truth.
