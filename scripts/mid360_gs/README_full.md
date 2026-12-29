@@ -430,3 +430,38 @@ python "$stage/source/score_mid360_ray_window.py" "$cameras" "$packets" "$e298/v
     "$base" "$e299/rays-reuse.so" "$e298/pilot" "$e293/regions.npz" "$stage/assessment-full" \
     --manifest "$stage/edit/manifest.json" --merge-support "$a/merge_support.npz"
 ```
+
+## E304 · Match displacement across visibility and geometry controls
+
+Reuse the E301 full merge run and the E303 center-only map. This stage
+moves replacement centers along one prescribed LiDAR normal direction
+per pair. A fold-A plane bounds the movement. Two probe positions and
+two randomized backward passes at each camera approximate the diagonal
+of the rendered RGB and unedited-coverage Jacobian Gram matrix. Use 117
+fold-A views. Check full rendered differences on 116 fold-B views and
+score the unchanged 166-frame held-out split.
+
+```bash
+stage=$root/FAST-LIVO2/runs/E304
+e301=$root/FAST-LIVO2/runs/E301
+e298=$root/FAST-LIVO2/runs/E298
+e299=$root/FAST-LIVO2/runs/E299
+a=$e301/edit-full
+center=$root/FAST-LIVO2/runs/E303/edit/center.ply
+base=$e298/pilot/free/map.ply
+export PYTHONPATH="$stage/source:$root/FAST-LIVO2/runs/E302/source:$e301/source:$PYTHONPATH"
+python "$stage/source/select_mid360_normal_steps.py" "$base" "$a/moment.ply" "$a/projected.ply" \
+    "$center" "$a/merge_support.npz" "$a/merge.json" "$packets" "$cameras" "$e298/verified" "$stage/edit"
+python "$stage/source/score_mid360_ray_window.py" "$cameras" "$packets" "$e298/verified" \
+    "$base" "$e299/rays-reuse.so" "$e298/pilot" "$e293/regions.npz" "$stage/assessment-full" \
+    --manifest "$stage/edit/manifest.json" --merge-support "$a/merge_support.npz"
+```
+
+The geometry-only and sensitivity-aware arms solve a separable quadratic
+with the same total center displacement. Two shuffled controls preserve
+the adaptive arm's exact distances in meters and only exchange steps
+within comparable geometry strata and movement bounds. Output
+`steps.npz` retains the prescribed bounds, per-pair risk, distance, and
+steps. The diagonal risk omits cross-edit terms and derivatives of
+visibility order changes. Use it for ranking and report the exact
+composited transfer audit alongside holdout results.

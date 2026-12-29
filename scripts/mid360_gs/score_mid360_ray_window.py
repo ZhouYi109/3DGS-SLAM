@@ -53,7 +53,10 @@ def error_table(truth, predictions, coverages, regions, frames, draw):
                       ("moment", "visible_teacher"), ("projected", "visible_teacher"),
                       ("rgb_teacher", "visible_teacher"),
                       ("moment", "center"), ("moment", "thin"), ("moment", "align"),
-                      ("moment", "center_align"), ("projected", "center_align"))
+                      ("moment", "center_align"), ("projected", "center_align"),
+                      ("input", "adaptive"), ("moment", "adaptive"), ("center", "adaptive"),
+                      ("even", "adaptive"), ("geometry", "adaptive"),
+                      ("shuffle304", "adaptive"), ("shuffle305", "adaptive"))
         for a, b in comparison:
             if a not in predictions or b not in predictions:
                 continue
