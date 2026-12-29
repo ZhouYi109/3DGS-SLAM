@@ -78,7 +78,7 @@ def rotation_degrees(a, b):
     return Rotation.from_matrix(a @ np.swapaxes(b, -1, -2)).magnitude() * (180.0 / np.pi)
 
 
-def stitch(groups, windows, names):
+def stitch(groups, windows, names, max_shared=None):
     """Chain window gauges through shared image centers and camera orientations."""
     registered = [{frame: pose for frame, pose in zip(groups[0], windows[0], strict=True)}]
     links = []
@@ -87,6 +87,9 @@ def stitch(groups, windows, names):
         source = dict(zip(groups[idx], windows[idx], strict=True))
         previous = registered[-1]
         shared = sorted(source.keys() & previous.keys())
+        if max_shared is not None and len(shared) > max_shared:
+            start = (len(shared) - max_shared) // 2
+            shared = shared[start:start + max_shared]
         if len(shared) < 2:
             raise ValueError(f"Window {idx} has fewer than two shared anchor frames")
         src = np.stack([source[key] for key in shared])
@@ -196,7 +199,40 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def plot(output, tracks, prefix, stamps, links):
+def jump_octaves(link):
+    return float(abs(np.log2(float(link["local_scale_ratio"]))))
+
+
+def jump_stats(links):
+    jumps = [jump_octaves(link) for link in links]
+    return {
+        "links": len(jumps),
+        "jumps_over_factor_two": sum(jump > 1 for jump in jumps),
+        "median_absolute_log2_ratio": float(np.median(jumps)) if jumps else None,
+        "p90_absolute_log2_ratio": float(np.percentile(jumps, 90)) if jumps else None,
+    }
+
+
+def compare_shared_links(baseline, links):
+    previous = {
+        (row["left_frame"], row["right_frame"]): row for row in baseline if int(row["overlap"]) == 2
+    }
+    matched = []
+    for link in links:
+        key = (link["left_frame"], link["right_frame"])
+        if link["overlap"] == 2 and key in previous:
+            matched.append((previous[key], link))
+    weak = [(old, new) for old, new in matched if new["fast_shared_baseline_m"] < 0.2]
+    return {
+        label: {
+            "four_view": jump_stats([old for old, _ in pairs]),
+            "current": jump_stats([new for _, new in pairs]),
+        }
+        for label, pairs in [("all_matched", matched), ("weak_matched", weak)]
+    }
+
+
+def plot(output, tracks, prefix, stamps, links, names, views, four_view_dir, baseline_links):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
@@ -204,32 +240,54 @@ def plot(output, tracks, prefix, stamps, links):
     FigureCanvasAgg(fig)
     global_ax, prefix_ax, error_ax, scale_ax = fig.subplots(2, 2).flat
     colors = dict(zip(tracks, ["#253843", "#247f6c", "#4467ae", "#dc6a33"], strict=True))
+    tracks = tracks.copy()
+    prefix_tracks = {**tracks, INFINI: prefix}
+    if four_view_dir:
+        colors["InfiniSplat v2 (4 views)"] = "#8960ab"
+        for filename, collection in [("infinisplat.tum", tracks), ("infinisplat_prefix_fit.tum", prefix_tracks)]:
+            tum = np.loadtxt(four_view_dir / filename)
+            if len(tum) != len(stamps) or np.max(abs(tum[:, 0] - (stamps + 0.0004))) > 1e-6:
+                raise ValueError("Four-view track timestamps differ from the comparison frames")
+            poses = sample_track(tum, tum[:, 0])
+            collection["InfiniSplat v2 (4 views)"] = poses
+    display_name = f"{INFINI} ({views} views)"
     # Plot in a horizontal basis derived from the FAST-LIVO2 trajectory, with
     # the same basis for every method and both panels.
     reference = tracks[FAST][:, :3, 3]
     _, _, axes = np.linalg.svd(reference - reference.mean(axis=0), full_matrices=False)
     for ax, variants, title in [
         (global_ax, tracks, "A   Trajectories after full-sequence alignment"),
-        (prefix_ax, {**tracks, INFINI: prefix}, "B   InfiniSplat aligned on the first 66 frames"),
+        (prefix_ax, prefix_tracks, "B   InfiniSplat aligned on the first 66 frames"),
     ]:
         for method, poses in variants.items():
             xy = (poses[:, :3, 3] - reference[0]) @ axes[:2].T
-            ax.plot(*xy.T, label=method, color=colors[method], lw=1.35, alpha=0.86)
+            label = display_name if method == INFINI else method
+            ax.plot(*xy.T, label=label, color=colors[method], lw=1.35, alpha=0.86)
             ax.scatter(*xy[-1], color=colors[method], s=19, zorder=5)
         ax.set_title(title, loc="left")
         ax.set(xlabel="Track plane axis 1 (m)", ylabel="Track plane axis 2 (m)")
         ax.set_aspect("equal", adjustable="datalim")
     global_ax.legend(fontsize=8, loc="best")
     seconds = stamps - stamps[0]
-    for method in [LM, COLMAP, INFINI]:
+    for method in tracks:
+        if method == FAST:
+            continue
         position, _ = error(tracks[method], tracks[FAST])
-        error_ax.plot(seconds, position, label=method, color=colors[method], lw=1.35)
+        error_ax.plot(seconds, position, color=colors[method], lw=1.35)
     error_ax.set(title="C   Position difference from FAST-LIVO2", xlabel="Elapsed time (s)", ylabel="Difference (m)")
-    scale_ax.plot([link["submap"] for link in links], [link["scale_to_first_window"] for link in links],
-                  color=colors[INFINI], lw=1.35)
-    scale_ax.set_yscale("log")
-    scale_ax.set(title="D   Accumulated scale of the chained submaps", xlabel="Submap index",
-                 ylabel="Scale relative to the first submap")
+    elapsed = dict(zip(names, seconds, strict=True))
+    configs = [(links, colors[INFINI])]
+    if four_view_dir:
+        configs.insert(0, (baseline_links, colors["InfiniSplat v2 (4 views)"]))
+    for rows, color in configs:
+        time_s = np.array([(elapsed[row["left_frame"]] + elapsed[row["right_frame"]]) / 2 for row in rows])
+        jumps = np.array([jump_octaves(row) for row in rows])
+        low = np.array([float(row["fast_shared_baseline_m"]) < 0.2 for row in rows])
+        scale_ax.scatter(time_s[low], jumps[low], s=18, color=color, alpha=0.8)
+        scale_ax.scatter(time_s[~low], jumps[~low], s=12, facecolors="none", edgecolors=color, alpha=0.65)
+    scale_ax.axhline(1, color="0.4", ls=":", lw=1)
+    scale_ax.set(title="D   Scale jumps (filled marks: shared baseline < 0.2 m)", xlabel="Elapsed time (s)",
+                 ylabel="Absolute log2 scale ratio")
     for ax in [global_ax, prefix_ax, error_ax, scale_ax]:
         ax.grid(alpha=0.2)
     fig.savefig(output / "trajectories.png", dpi=160)
@@ -241,6 +299,8 @@ def main():
     parser.add_argument("poses", type=Path, help="Compressed JSON returned by the pose runner")
     parser.add_argument("output", type=Path)
     parser.add_argument("--archived-protocol", type=Path, help="Use the archived E055 anchors as a separate check")
+    parser.add_argument("--four-view-dir", type=Path, help="Exact-frame four-view comparison directory")
+    parser.add_argument("--inference-wall-log", type=Path, help="Remote inference command wall seconds")
     args = parser.parse_args()
     start = time.perf_counter()
     data = json.loads(zlib.decompress(args.poses.read_bytes()))
@@ -256,8 +316,13 @@ def main():
         groups = [window["frames"] for window in data["windows"]]
         windows = np.asarray([window["c2w"] for window in data["windows"]])
         stamps = np.array([data["stamps_ns"][name] * 1e-9 for name in names])
-    if len(names) != 331 or windows.shape != (165, 4, 4, 4) or not np.isfinite(windows).all():
+    views = data.get("views", 4)
+    overlap = data.get("overlap", 2)
+    windows_shape = (len(groups), views, 4, 4)
+    if len(names) != 331 or windows.shape != windows_shape or not np.isfinite(windows).all():
         raise ValueError("Unexpected MID360 camera input shape or invalid poses")
+    if sorted({name for group in groups for name in group}) != names:
+        raise ValueError("Window frame coverage differs from the ordered frame manifest")
     if not np.allclose(windows[..., 3, :], [0, 0, 0, 1], atol=1e-5):
         raise ValueError("Expected homogeneous camera-to-world poses")
     references = read_references(args.root, stamps, archived)
@@ -270,6 +335,10 @@ def main():
         ))
     weak_links = [link for link in links if link["fast_shared_baseline_m"] < 0.2]
     abnormal_scales = [link for link in links if not 0.5 <= link["local_scale_ratio"] <= 2]
+    baseline_links = []
+    if args.four_view_dir:
+        with (args.four_view_dir / "submap_links.csv").open(newline="", encoding="utf-8") as stream:
+            baseline_links = list(csv.DictReader(stream))
     # Put all tracks in the same gauge, preserving the SLAM/COLMAP metric scales.
     fitted = {FAST: fast}
     for method in [LM, COLMAP]:
@@ -279,7 +348,8 @@ def main():
     prefix, prefix_scale = aligned_to(stitched, fast, prefix_count, fit_scale=True)
     local, local_rows = local_errors(groups, windows, references, names)
     summary = {
-        "frames": len(names), "submaps": len(groups), "first_frame": names[0], "last_frame": names[-1],
+        "frames": len(names), "submaps": len(groups), "views": views, "nominal_overlap": overlap,
+        "first_frame": names[0], "last_frame": names[-1],
         "duration_s": float(stamps[-1] - stamps[0]), "colmap_interpolated": archived,
         "global_vs_fast": {method: summarize_track(poses, fast) for method, poses in fitted.items()},
         "infinisplat_vs_baselines_after_shared_alignment": {
@@ -301,14 +371,34 @@ def main():
             ),
             "links_direction_over_90_deg": sum(link["direction_deg"] > 90 for link in links),
             "link_direction_median_deg": float(np.median([link["direction_deg"] for link in links])),
+            "all_scale_jumps": jump_stats(links),
+            "weak_scale_jumps": jump_stats(weak_links),
         },
     }
+    if baseline_links and overlap == 2:
+        summary["against_four_view_using_identical_two_anchor_links"] = compare_shared_links(baseline_links, links)
+    if overlap > 2:
+        # Reuse the exact same windows to isolate the role of extra shared anchors.
+        center_stitched, center_links = stitch(groups, windows, names, max_shared=2)
+        center_full, _ = aligned_to(center_stitched, fast, len(names), fit_scale=True)
+        center_prefix, _ = aligned_to(center_stitched, fast, prefix_count, fit_scale=True)
+        weak_ids = {link["submap"] for link in weak_links}
+        summary["two_center_anchors_same_windows"] = {
+            "global_vs_fast": summarize_track(center_full, fast),
+            "prefix_fit_remaining_frames_vs_fast": summarize_track(center_prefix[prefix_count:], fast[prefix_count:]),
+            "all_scale_jumps": jump_stats(center_links),
+            "weak_scale_jumps_using_full_overlap_baseline_mask": jump_stats(
+                [link for link in center_links if link["submap"] in weak_ids]
+            ),
+        }
     if not archived:
         summary["inference_timing_s"] = {
             "setup": data["setup_s"], "through_inference": data["through_inference_s"],
             "summed_windows": sum(window["elapsed_s"] for window in data["windows"]),
             "median_window": float(np.median([window["elapsed_s"] for window in data["windows"]])),
         }
+        if args.inference_wall_log:
+            summary["inference_timing_s"]["command_wall"] = float(args.inference_wall_log.read_text())
     args.output.mkdir(parents=True, exist_ok=True)
     write_csv(args.output / "local_pairs.csv", local_rows)
     write_csv(args.output / "submap_links.csv", links)
@@ -318,7 +408,7 @@ def main():
         t = stamps + 0.0004
         rows = np.column_stack([t, poses[:, :3, 3], Rotation.from_matrix(poses[:, :3, :3]).as_quat()])
         np.savetxt(args.output / f"{label}.tum", rows, fmt="%.9f")
-    plot(args.output, fitted, prefix, stamps, links)
+    plot(args.output, fitted, prefix, stamps, links, names, views, args.four_view_dir, baseline_links)
     summary["comparison_wall_s"] = time.perf_counter() - start
     (args.output / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
 

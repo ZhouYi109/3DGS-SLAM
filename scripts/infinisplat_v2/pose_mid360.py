@@ -10,6 +10,7 @@ from pathlib import Path
 import torch
 from infinisplat.pipeline import Pipeline
 
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path, help="E038 rectified RGB directory")
@@ -17,7 +18,11 @@ def main():
     parser.add_argument("timestamps", type=Path, help="E035 global_poses/camera_m.tum")
     parser.add_argument("weights", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--views", type=int, choices=(4, 8), default=4)
+    parser.add_argument("--overlap", type=int, default=2)
     args = parser.parse_args()
+    if not 2 <= args.overlap < args.views:
+        parser.error("Overlap must be at least two and smaller than the view count")
     start = time.perf_counter()
     available = set((args.data / "frames.txt").read_text().splitlines())
     registered = [float(row.split()[0]) for row in args.timestamps.read_text().splitlines()]
@@ -32,7 +37,7 @@ def main():
     if len(names) != 331:
         raise ValueError(f"Expected 331 E035 frames inside E038, got {len(names)}")
     # The E035 list is already sampled every fourth capture; keep all selected names.
-    view_count, overlap = 4, 2
+    view_count, overlap = args.views, args.overlap
     last = len(names) - view_count
     starts = list(range(0, last + 1, view_count - overlap))
     if starts[-1] != last:
@@ -58,7 +63,7 @@ def main():
             print(f"{index + 1}/{len(groups)}", flush=True)
     payload = {
         "source": "InfiniSplat v2 da3-pose, E035 RGB frame IDs, E038 rectification",
-        "stamps_ns": stamps, "windows": windows,
+        "stamps_ns": stamps, "windows": windows, "views": view_count, "overlap": overlap,
         "setup_s": setup_s, "through_inference_s": time.perf_counter() - start,
     }
     compressed = zlib.compress(json.dumps(payload, separators=(",", ":"), allow_nan=False).encode())
