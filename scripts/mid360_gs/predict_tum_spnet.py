@@ -43,12 +43,17 @@ def predict(data, weights, output, stride=1):
         depth = sparse_depth(data / "training_packets" / (name + ".bin"), rgb.shape[:2])
         rgb_t = torch.from_numpy(rgb).to("cuda").permute(2, 0, 1)[None] / 255.
         depth_t = torch.from_numpy(depth).to("cuda")[None, None] / 200.
-        prediction = (net(rgb_t, depth_t, (depth_t > 0).float())[0, 0] * 200.).cpu().numpy()
+        height, width = depth.shape
+        if height % 32 or width % 32:
+            padding = (0, (-width) % 32, 0, (-height) % 32)
+            rgb_t = torch.nn.functional.pad(rgb_t, padding, mode="replicate")
+            depth_t = torch.nn.functional.pad(depth_t, padding)
+        prediction = (net(rgb_t, depth_t, (depth_t > 0).float())[0, 0, :height, :width] * 200.).cpu().numpy()
         if prediction.shape != depth.shape or not np.isfinite(prediction).all():
             raise ValueError(f"Invalid SPNet depth for {name}")
         observed = depth > 0
         if not observed.any():
-            raise ValueError(f"No Kinect anchors in {name}")
+            raise ValueError(f"No measured depth anchors in {name}")
         residual = prediction[observed] - depth[observed]
         prediction.astype("<f4", copy=False).tofile(output / f"{index:04d}.f32")
         stats.append(dict(frame=name, anchors=int(observed.sum()),

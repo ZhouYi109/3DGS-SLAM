@@ -19,3 +19,19 @@ done
 本地准备 Python 3.11 Linux 离线 wheel 后上传到 full-wheels，包含 rosbags、lz4、zstandard、ruamel.yaml 和 scipy。FastGS、InstantGS 与两套 C++ 后端复用前次部署。
 
 原生后端只读训练帧的逐帧图像、深度和点云，不把测试帧送入建图。Lightning-LM 与 Gaussian-LIC2 输出标准 3DGS PLY 后，用 FastGS 的光栅化器和各自固定轨迹的测试相机渲染。InstantGS 与 FastGS 自行按同样的每八帧留一规则训练和渲染。四者都逐张核对保存的测试 GT 与 test.txt 指定原图，再用同一函数计算 PNG 的 PSNR。
+
+## E291 · MID360 Gaussian-LIC2 with and without SPNet
+
+Use the fixed E038 1,157/166 frame lists, RGB images and FAST-LIVO2 optical poses. `prepare_mid360_deskewed.py` reads the native body-frame scans from FAST-LIVO2 E060, checks scan timestamps against the E034 original FAST-LIVO2 track and E038 metadata, transforms the points to the same FAST-LIVO2 world, and retains the nearest measured return at each calibrated image pixel from 1 to 40 m. It puts only training scans in the native mapper packets and serializes held-out measured rays separately. Both runs use the E273 `lic-spnet` executable and E038's native mapping configuration. SPNet runs on the training RGB and its measured depth prompt. For the 400-pixel height, pad to 416 at the bottom and crop the prediction back, preserving all original input coordinates. The official gate, edge filter, and depth limit for added points stay in effect. Both arms supervise depth with the measured samples.
+
+Stage these four E291 scripts in one directory on the existing Naga. Reuse the E273 runtime and weights. Make the existing RGB-D PLY reader importable next to the scorer.
+
+```bash
+root=$HOME/remotecode-bit
+scripts=$root/slam-deploy/mid360_gs
+stage=$scripts/E291
+ln -s "$scripts/score_tum_rgbd.py" "$stage/score_tum_rgbd.py"
+bash "$stage/run_mid360_spnet.sh" E291
+```
+
+The test stage renders RGB and gsplat expected camera-axis depth at the same held-out cameras. It keeps measured rays separately from predicted depth and opacity. The paired audit computes depth MAE/RMSE on exactly the same measured samples covered by both maps, with alpha at least 0.5 and a finite positive depth, and reports each map's own measured-ray coverage and the size of the intersection. It also reports depth bands and alpha 0.85 as a sensitivity check. The test scores compare projected sensor observations conditioned on the fixed camera trajectory. Each branch wall clock begins before configuration and ends after testing, and the on branch includes SPNet inference and writes. Shared input preparation and the paired audit are separately timed.
