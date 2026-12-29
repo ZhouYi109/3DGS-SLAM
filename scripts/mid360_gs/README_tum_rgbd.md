@@ -220,3 +220,24 @@ python "$scripts/compare_tum_depth_completion.py" audit "$data" "$out/maps-commo
 ```
 
 The exporter writes gsplat expected optical-axis depth for each PLY, and the saved native surface depth for Unbiased Surfel. Invalid depth or accumulated opacity below 0.5 is stored as zero. The comparison removes the E275 prompt pixels from the evaluation mask for all methods. The timed export measures loading, rendering or native cache reads, and depth writes. Mapping, historical RGB testing and rescoring are reported separately.
+
+## E280 · Half-density completion inputs
+
+Use the [E275 runtime](#e275--sparse-kinect-depth-completion) to thin each training packet before projection. The fixed seed samples approximately half of each frame's existing points without replacement, preserving their pixel and world coordinates. The new dataset directory links the original RGB, calibration, poses, and frame lists. Its native mapper and SPNet reader share the reduced packet files.
+
+```bash
+root=$HOME/remotecode-bit
+data=$root/datasets/tum/E226
+scripts=$root/slam-deploy/mid360_gs
+script=$scripts/compare_tum_depth_completion.py
+out=$data/results/E280
+low=$out/thinned-data
+old=$data/results/E275
+mkdir -p "$out"
+python "$scripts/thin_tum_training_packets.py" "$data" "$low" --keep-fraction 0.5 --seed 280
+python "$script" prepare "$low" "$out/inputs"
+```
+
+Rerun projection, SPNet and MapAnything as in E275 and LiDAR-VGGT as in E276, using `$out/inputs` for prediction. The primary score uses `$old/inputs` as the mask source, so both densities are tested on the same sensor-valid pixels withheld from the original prompts. Report a secondary check with `$out/inputs` as the mask source to include the pixels whose prompts were removed. Use the old and new prediction directories together in a paired audit for each method to check error on the same covered pixels.
+
+For the Gaussian-LIC2 + SPNet map, use the E273 train command with `$low`, the E226 baseline configuration and run ID `E280`. Keep `$data` for the standalone test. Export the new expected depth via the E279 `--export-depth` option and compare it with the cached E273 map depths in `$data/results/E279/maps/depth/lic_spnet` using the E275 mask and common coverage. No other maps or standalone RGB-only models require new inference.
