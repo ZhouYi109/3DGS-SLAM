@@ -18,6 +18,13 @@ else
     cd "$stage"
     git apply --reverse --check "$scripts/instantgs_depth_gradient.patch"
 fi
+if [[ ${2:-} == --trace-density ]]; then
+    trace_patch=$scripts/instantgs_density_trace.patch
+    if ! git apply --reverse --check "$trace_patch" 2>/dev/null; then
+        sed -i 's/\r$//' instantgs/training/densification/densification.cpp
+        git apply "$trace_patch"
+    fi
+fi
 
 export CC="$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-gcc"
 export CXX="$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-g++"

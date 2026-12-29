@@ -1,0 +1,144 @@
+--- a/instantgs/training/densification/densification.cpp
++++ b/instantgs/training/densification/densification.cpp
+@@ -8,6 +8,8 @@
+ #include <ATen/ops/arange.h>
+ #include <algorithm>
+ #include <cstddef>
++#include <cstdlib>
++#include <fstream>
+ #include <initializer_list>
+ #include <utility>
+ #include <cuda_runtime_api.h>
+@@ -20,7 +22,7 @@
+ #include <c10/cuda/CUDAStream.h>
+ 
+ struct StructureParents {
+-	at::Tensor clone, split_candidates, prune;
++	at::Tensor clone, split_candidates, prune, pre_optimizer_prune;
+ };
+ 
+ struct SplitParameters {
+@@ -43,6 +45,23 @@
+ {
+ constexpr const char* kStructureEventOperation = "structure_densify_and_prune";
+ constexpr double kProbeLossEpsilon = 1.0e-12;
++
++void traceDensity(int64_t iteration, const char* event, int64_t before, int64_t after,
++	int64_t clones = 0, int64_t children = 0, int64_t replaced = 0,
++	int64_t structure_pruned = 0, int64_t optimizer_pruned = 0)
++{
++	const char* const path = std::getenv("INSTANTGS_DENSITY_TRACE");
++	if (!path)
++		return;
++	const auto removed = before + clones + children - after;
++	const auto opacity_scale = removed - replaced - structure_pruned - optimizer_pruned;
++	TORCH_CHECK(opacity_scale >= 0, "Density trace removals do not reconcile");
++	std::ofstream trace(path, std::ios::app);
++	trace << iteration << ',' << event << ',' << before << ',' << clones << ',' << children << ','
++		<< replaced << ',' << structure_pruned << ',' << optimizer_pruned << ',' << opacity_scale
++		<< ',' << removed << ',' << after << '\n';
++	TORCH_CHECK(trace.good(), "Could not append density trace to ", path);
++}
+ 
+ at::Tensor cubScratch(const at::Tensor& like, const std::initializer_list<size_t> bytes)
+ {
+@@ -332,7 +351,7 @@
+ struct StructureEventGather
+ {
+ 	at::Tensor survivor_indices;
+-	at::Tensor child_parents;
++	at::Tensor child_parents, parent_marks;
+ };
+ 
+ StructureEventGather emitStructureChildrenAndSelectSurvivors(
+@@ -384,7 +403,7 @@
+ 			(int)capacity, stream)});
+ 	selectFlaggedGaussians(keep_temp, survivor_mask.data_ptr<bool>(), survivor_indices.data_ptr<int64_t>(),
+ 		survivors, (int)capacity, stream);
+-	return {std::move(survivor_indices), std::move(child_parents)};
++	return {std::move(survivor_indices), std::move(child_parents), std::move(parent_marks)};
+ }
+ }
+ 
+@@ -403,7 +422,7 @@
+ 	const StructureEventPlan plan = enqueueStructureEventPlan(parents.clone, parents.split_candidates, freq_stats,
+ 		probe_slot, probe_count, probe_lossgrad, density.probe_split_ratio_threshold,
+ 		density.probe_loss_ratio_threshold, kProbeLossEpsilon, probes, capacity, probe_used, stream);
+-	const auto [survivor_indices, child_parents] = emitStructureChildrenAndSelectSurvivors(plan, probes, n64,
++	const auto [survivor_indices, child_parents, parent_marks] = emitStructureChildrenAndSelectSurvivors(plan, probes, n64,
+ 		capacity, probe_used, tensors, parameters, probe_slot_tensor,
+ 		density.structure_child_opacity_scale, density.structure_child_scale_power,
+ 		parents.prune, settings.prune_min_opacity, settings.prune_max_scale, stream);
+@@ -426,6 +445,18 @@
+ 	STORAGE::gatherGaussians(storage, std::move(gather), survivors,
+ 		shRestSources(n64, int64Data(plan.clone_gaussians), host[kEvClone],
+ 		host[kEvTotal] > 0 ? int64Data(child_parents) : nullptr, host[kEvTotal]));
++	if (std::getenv("INSTANTGS_DENSITY_TRACE"))
++	{
++		const auto replaced = parent_marks.slice(0, 0, n64);
++		// Assign overlaps to split replacement first, then to the explicit pruning masks.
++		const auto explicit_prune = parents.prune.logical_and(replaced.logical_not());
++		const auto explicit_count = explicit_prune.sum().item<int64_t>();
++		const auto structural_count = parents.pre_optimizer_prune.defined()
++			? explicit_prune.logical_and(parents.pre_optimizer_prune).sum().item<int64_t>()
++			: explicit_count;
++		traceDensity(event.iteration, "structure", n64, host[kEvSurvivors], host[kEvClone],
++			host[kEvTotal], replaced.sum().item<int64_t>(), structural_count, explicit_count - structural_count);
++	}
+ 	return {host[kEvSurvivors], host[kEvClone], host[kEvTotal], false};
+ }
+ 
+@@ -512,6 +543,7 @@
+ 		gather = STORAGE::prepareGather(storage, all_coefficients, false);
+ 	}
+ 	STORAGE::gatherGaussians(storage, std::move(gather), order, shRestSources(n64, int64Data(gaussians), K));
++	traceDensity(event.iteration, "long_axis", n64, survivors, 0, K);
+ 	return {survivors, K, has_probe ? first_child_slot + K : probe_used, LongAxisSplitOutcome::Gathered};
+ }
+ 
+@@ -656,12 +688,15 @@
+ 	const auto& model = storage.raster_bindings;
+ 	const auto& frequency_stats = model.statistics.freq_stats;
+ 	at::Tensor protected_parents;
+-	const auto parents = StructureDensifySelectCUDA(model.statistics.densification_statistics, frequency_stats,
++	auto parents = StructureDensifySelectCUDA(model.statistics.densification_statistics, frequency_stats,
+ 			model.parameters.scaling, selection, optimizer_prune ? &protected_parents : nullptr);
+-	if (optimizer_prune)
++	if (optimizer_prune) {
++		if (std::getenv("INSTANTGS_DENSITY_TRACE"))
++			parents.pre_optimizer_prune = parents.prune.clone();
+ 		storage.markOptimizerPrune(parents.prune, protected_parents, event.iteration,
+ 				event.plan.optimizer_prune_fraction, prune_min_opacity, kOptimizerScoreDenominatorFloor,
+ 				event.release_optimizer_prune_workspace);
++	}
+ 	return parents;
+ }
+ 
+@@ -819,17 +854,21 @@
+ 														 plan.opacity_decay_placement == OpacityDecayPlacement::DuringLongAxisRebind);
+ 			break;
+ 		case DensityKind::None:
+-			if (plan.opacity_decay_placement == OpacityDecayPlacement::Standalone)
++			if (plan.opacity_decay_placement == OpacityDecayPlacement::Standalone) {
+ 				decayOpacity(storage, event, settings.opacity_reset_decay, MomentState::ClearNow);
++				traceDensity(event.iteration, "opacity_decay", storage.gaussian_count, storage.gaussian_count);
++			}
+ 			break;
+ 	}
+ 	if (plan.opacity_prune) {
++		const auto before = storage.gaussian_count;
+ 		const auto prune_mask = PruneMaskCUDA(storage.opacity, storage.raster_bindings.parameters.scaling,
+ 																					settings.prune_min_opacity, settings.prune_max_scale);
+ 		gatherMortonOrderedGaussians(storage, retain, coefficients, prune_mask,
+ 														plan.reuse_morton_order_if_unchanged, event.iteration);
+-	}
+-}
+-
+-
+-}
++		traceDensity(event.iteration, "opacity_prune", before, storage.gaussian_count);
++	}
++}
++
++
++}

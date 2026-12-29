@@ -56,6 +56,10 @@ train_variant() (
     if [[ $variant == full ]]; then
         depth_args+=(--completion "$completion_or_mode")
     fi
+    if [[ ${INSTANTGS_TRACE_DENSITY:-0} == 1 ]]; then
+        export INSTANTGS_DENSITY_TRACE="$target/density.csv"
+        printf '%s\n' 'step,event,before,clones,split_children,replaced_parents,structure_pruned,optimizer_pruned,opacity_scale_pruned,removed,after' > "$INSTANTGS_DENSITY_TRACE"
+    fi
     { time "$lib/ld-linux-x86-64.so.2" --library-path "$lib:$LD_LIBRARY_PATH" \
         "$CONDA_PREFIX/bin/python" -u "$scripts/$entry" "${depth_args[@]}" \
         --surface-init "$seed/surface.npz" --surface-report "$target/initial-shapes.json" \

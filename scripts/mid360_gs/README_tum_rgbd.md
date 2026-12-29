@@ -297,3 +297,26 @@ root=$HOME/remotecode-bit
 bash "$root/slam-deploy/mid360_gs/run_tum_instant_joint_depth.sh" \
     "$root/InstantGS-repro/depth-training-e283" "$root/datasets/tum/E226/results/E284" --compare-seeds
 ```
+
+## E285 · Density events and held-out depth outliers
+
+Rebuild the isolated E283 CUDA extension with `--trace-density`. The trace is enabled only for runs with `INSTANTGS_TRACE_DENSITY=1`. Each row records a committed density event from the trainer, including births, removals, and the resulting population. Retries that do not commit are excluded. Structure splits count every emitted child and the removed parent. Long-axis splits count one new slot and reuse the parent slot for the other child. Removal counts assign overlapping flags to split replacement, the structural mask, the optimizer mask, and finally the remaining opacity or scale rule, in that order.
+
+```bash
+root=$HOME/remotecode-bit
+scripts=$root/slam-deploy/mid360_gs
+data=$root/datasets/tum/E226
+out=$data/results/E285
+stage=$root/InstantGS-repro/depth-training-e283
+mkdir -p "$out"
+bash "$scripts/build_instantgs_depth.sh" "$stage" --trace-density
+INSTANTGS_TRACE_DENSITY=1 bash "$scripts/run_tum_instant_joint_depth.sh" "$stage" "$out/traced" --compare-seeds
+source "$root/FastGS/runtime.sh"
+python "$scripts/diagnose_tum_depth_tail.py" "$data" "$out/depth-tail" \
+    "fused=$data/results/E284/depth/depth/fused_observed" \
+    "measured=$data/results/E284/depth/depth/measured_observed" \
+    "fused_repeat3=$data/results/E284/repeat-3/depth/depth/fused_observed" \
+    "measured_repeat3=$data/results/E284/repeat-3/depth/depth/measured_observed"
+```
+
+The depth diagnostic reuses the original E284 predictions and separates measured coverage from the penalty on missing rays. It reports the absolute error distribution and squared-error shares. A depth edge is a jump of at least 0.15 m between valid neighboring Kinect values, expanded by three pixels. The diagnostic stores spatial error and missing masks for the frames with the largest respective squared-error terms.
