@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numeric>
 #include <vector>
@@ -37,24 +38,43 @@ public:
 
     void intersect(const V3 &o, const V3 &d, std::vector<Hit> &hits, std::vector<int> &stack) const {
         hits.clear();
+        visit(o, d, far_range, stack, [&](int id) { peak(o, d, id, hits); });
+    }
+
+    int candidates(const double *ray, double end, int *output, std::vector<int> &stack) const {
+        const V3 o{ray[0], ray[1], ray[2]}, d{ray[3], ray[4], ray[5]};
+        int count = 0;
+        visit(o, d, end, stack, [&](int id) {
+            const double *b = boxes_+6*id;
+            if (crosses(o, d, Box{{b[0], b[1], b[2]}, {b[3], b[4], b[5]}}, end)) {
+                if (output)
+                    output[count] = id;
+                ++count;
+            }
+        });
+        return count;
+    }
+
+private:
+    template <typename Visitor>
+    void visit(const V3 &o, const V3 &d, double end, std::vector<int> &stack, Visitor visitor) const {
         stack.clear();
         stack.push_back(0);
         while (!stack.empty()) {
             const Node &node = nodes_[stack.back()];
             stack.pop_back();
-            if (!crosses(o, d, node.bounds))
+            if (!crosses(o, d, node.bounds, end))
                 continue;
             if (node.left >= 0) {
                 stack.push_back(node.left);
                 stack.push_back(node.right);
             } else {
                 for (int i = node.begin; i < node.end; ++i)
-                    peak(o, d, ids_[i], hits);
+                    visitor(ids_[i]);
             }
         }
     }
 
-private:
     const double *parameters_;
     const double *boxes_;
     std::vector<int> ids_;
@@ -80,7 +100,8 @@ private:
                 axis = a;
         const int middle = (start+end)/2;
         std::nth_element(ids_.begin()+start, ids_.begin()+middle, ids_.begin()+end,
-                         [&](int a, int b) { return parameters_[13*a+axis] < parameters_[13*b+axis]; });
+                         [&](int a, int b) { return boxes_[6*a+axis]+boxes_[6*a+axis+3] <
+                                                   boxes_[6*b+axis]+boxes_[6*b+axis+3]; });
         const int left = build(start, middle);
         const int right = build(middle, end);
         nodes_[id].left = left;
@@ -88,8 +109,8 @@ private:
         return id;
     }
 
-    static bool crosses(const V3 &o, const V3 &d, const Box &b) {
-        double low = near_range, high = far_range;
+    static bool crosses(const V3 &o, const V3 &d, const Box &b, double end) {
+        double low = near_range, high = end;
         for (int a=0; a<3; ++a) {
             if (std::abs(d[a]) < 1e-14) {
                 if (o[a] < b.lo[a] || o[a] > b.hi[a])
@@ -163,5 +184,27 @@ extern "C" void render_native_rays(const double *parameters, const double *aabbs
             result[2]=first25;
             result[3]=first50;
         }
+    }
+}
+
+// Two passes: count candidates per ray, then fill disjoint CSR rows.
+extern "C" void native_ray_candidates(const double *aabbs, int gaussians,
+                                      const double *rays, int count, std::int64_t *offsets, int *ids) {
+    Tree tree(nullptr, aabbs, gaussians);
+    #pragma omp parallel
+    {
+        std::vector<int> stack;
+        #pragma omp for schedule(dynamic, 128)
+        for (int i=0; i<count; ++i) {
+            const double *ray = rays+7*i;
+            if (ids)
+                tree.candidates(ray, ray[6], ids+offsets[i], stack);
+            else
+                offsets[i+1] = tree.candidates(ray, ray[6], nullptr, stack);
+        }
+    }
+    if (!ids) {
+        offsets[0] = 0;
+        std::partial_sum(offsets, offsets+count+1, offsets);
     }
 }

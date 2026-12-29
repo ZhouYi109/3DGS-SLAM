@@ -92,7 +92,7 @@ def closest_camera_indices(endpoint_world, pose, intrinsics):
     return ids[keep], pix[keep]
 
 
-def validate(root, stage, destination):
+def validate(root, stage, destination, save_train=False):
     started = perf_counter()
     cameras = root / "datasets/mid360/E038"
     frontend = root / "FAST-LIVO2/runs"
@@ -151,7 +151,7 @@ def validate(root, stage, destination):
         for value, count in zip(*np.unique(tag[chosen], return_counts=True), strict=True):
             observed_tags[int(value)] = observed_tags.get(int(value), 0)+int(count)
         projected = 0
-        if name in test:
+        if name in test or save_train:
             with (cameras / "fast" / (name + ".bin")).open("rb") as stream:
                 timestamp, *pose, _ = HEADER.unpack(stream.read(HEADER.size))
             if abs(timestamp-reference[0]) >= 1e-6:
@@ -179,7 +179,9 @@ def validate(root, stage, destination):
                   rejected_range=sum(r["rejected_range"] for r in rows),
                   rejected_range_max_m=max(r["rejected_range_max_m"] for r in rows),
                   excluded_first_rows=len(rows),
-                  held_out_projected=sum(r["projected"] for r in rows), order_equal_counts_scans=len(old_coordinates),
+                  held_out_projected=sum(r["projected"] for r in rows if r["frame"] in test),
+                  train_projected=sum(r["projected"] for r in rows if r["frame"] not in test),
+                  order_equal_counts_scans=len(old_coordinates),
                   time_abs_ns=percentiles(errors), range_abs_m=percentiles(range_errors),
                   pcd_endpoint_diff_m=percentiles(coordinates), e060_point_diff_m=percentiles(old_coordinates),
                   replay_center_diff_m=np.percentile(offset,[50,95,99,100]).tolist(),
@@ -191,5 +193,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("root", "run", "output"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--save-train", action="store_true")
     args = parser.parse_args()
-    validate(args.root, args.run, args.output)
+    validate(args.root, args.run, args.output, args.save_train)

@@ -196,3 +196,54 @@ and the expected range share the same alpha coverage for each threshold.
 Report early, in-window, late, and missing on a fixed ray set and MAE and
 RMSE where both maps are covered. The selected tolerance windows are a
 sensitivity analysis and have no sensor-probability calibration.
+
+## E298 · Fixed-count MID360 ray-window pilot
+
+On Naga, stage the E298 training and scoring scripts, the E297 validator,
+native reference renderer and native score helper in
+`FAST-LIVO2/runs/E298/source`. Use the same E297 replay sidecars, the E293
+measured-only model and the E291 input. Preserve E293's regional masks for
+the camera depth audit.
+
+```bash
+root=$HOME/remotecode-bit
+stage=$root/FAST-LIVO2/runs/E298
+scripts=$stage/source
+cameras=$root/datasets/mid360/E038
+packets=$root/Gaussian-LIC2/runs/E291/input
+e293=$root/InstantGS-repro/runs/E293-2x
+checkpoint=$e293/off/point_cloud/iteration_1000/point_cloud.ply
+source "$root/FastGS/runtime.sh"
+export PYTHONPATH="$scripts:$root/slam-deploy/mid360_gs/E293:$root/InstantGS-repro/src:$root/InfiniSplat-v2/python:$root/datasets/mid360/full-python:$PYTHONPATH"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=6
+export TORCH_EXTENSIONS_DIR="$root/InfiniSplat-v2/torch_extensions"
+
+g++ -O3 -std=c++17 -fopenmp -shared -fPIC \
+    "$scripts/render_native_ray_reference.cpp" -o "$stage/rays.so"
+python "$scripts/validate_mid360_native_rays.py" "$root" \
+    "$root/FAST-LIVO2/runs/E297-replay" "$stage/verified" --save-train
+python "$scripts/train_mid360_ray_window.py" "$cameras" "$packets" \
+    "$stage/verified" "$checkpoint" "$stage/rays.so" "$stage/pilot"
+python "$scripts/score_mid360_ray_window.py" "$cameras" "$packets" \
+    "$stage/verified" "$checkpoint" "$stage/rays.so" "$stage/pilot" \
+    "$e293/regions.npz" "$stage/assessment"
+```
+
+All arms update the centers, principal scales and opacity logits for a
+single pass of 1,157 training images. Rotation, SH appearance, camera poses,
+and Gaussian count are fixed. The base loss is RGB L1 plus observed
+camera-depth Smooth L1. The free-space arm adds the optical thickness
+integrated before the return window on the native LiDAR ray. The window
+arm also penalizes the absence of mass within that window. Each ray term
+has coefficient 0.02. The half-width is the greater of 5 cm and 1% of
+range. This is a fixed tolerance sensitivity point, without lidar
+likelihood calibration.
+
+The candidate boxes conservatively enclose each allowed training ellipsoid
+and are reused across arms. Differentiable integration is truncated at
+five sigma. The camera metric uses the frozen E291 projection and masks.
+Native depth uses the E297 range renderer. The integrated prefix and
+window masses are separate model diagnostics. Compare MAE/RMSE on the
+four-map common support and bootstrap temporally paired differences using
+eight-frame blocks. The pilot starts from a trained map and measures
+refinement time. Preparation and both evaluation runtimes are separate.
