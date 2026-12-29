@@ -255,3 +255,17 @@ bash "$root/slam-deploy/mid360_gs/run_tum_instant_surface.sh" \
 The three branches use the TUM 499/72 train/test split, the native 1,000-iteration InstantGS schedule, and the same RGB optimization, camera parameters and rasterizer. The raw branch uses the original E226 point seed. Both SPNet branches predict every sixth training frame and project the sampled depth to world space. A candidate needs depth agreement in at least one neighboring training keyframe. A 2.5 cm voxel filter retains the original measured seeds and selects representatives from supported predictions in previously empty voxels.
 
 The fused branch uses InstantGS's default initial covariances. The surface branch fits local PCA frames on the same seed, initializes planar neighborhoods with tangential axes and a thickness based on normal-direction spread, and keeps the native optimizer's initial covariance elsewhere. The adapter initializes parameters immediately before InstantGS registers the training storage, using the original InstantGS schedule, density control, and renderer. `initial-shapes.json` reports the applied covariances. `total.seconds` spans preparation through the 72-frame render and RGB scoring within each variant. The last depth audit is timed separately from those branch totals and compares the same E275 sensor-valid pixels across the three maps.
+
+## E282 · Observed versus completed depth refinement
+
+Reuse the E281 repeat surface seed and warm gsplat runtime. The runner builds one native InstantGS checkpoint and evaluates it before refinement. Three refinements start from this same checkpoint.
+
+```bash
+root=$HOME/remotecode-bit
+bash "$root/slam-deploy/mid360_gs/run_tum_instant_depth.sh" \
+    "$root/datasets/tum/E226/results/E282"
+```
+
+All refinements optimize Gaussian centers for one pass through the 499 native-resolution training frames, with four views per step (125 steps). The same fixed order, RGB loss, and optimizer settings apply to RGB-only, observed-depth and full-depth variants. The observed-depth variant reads only registered Kinect samples from the original training packets. The full-depth variant uses every finite SPNet prediction in the 0.4–5 m range, with measured samples replacing predictions at their pixels. Depth supervision uses alpha-normalized camera-axis depth with alpha at least 0.5 and a smooth L1 loss (3 cm transition, shared coefficient 0.25). The full-depth loss averages over the union of observed and completed pixels. Colors, rotations, scales, opacity, and Gaussian count are held fixed.
+
+The official InstantGS CUDA optimizer runs the initial stage, and the short continuation uses the existing differentiable gsplat renderer. The runner measures fresh all-frame SPNet computation separately. Each continuation records its wall time from the common checkpoint through refinement and testing. The held-out RGB and Kinect evaluation uses E281's camera split and E275's common-pixel mask.
