@@ -47,7 +47,13 @@ def error_table(truth, predictions, coverages, regions, frames, draw):
                       ("free", "footprint"), ("moment", "footprint"), ("plane", "footprint"),
                       ("projected", "footprint"), ("opacity", "footprint"), ("free", "balanced"),
                       ("prune", "moment"), ("prune", "balanced"), ("moment", "balanced"),
-                      ("balanced_opacity", "balanced"), ("footprint", "balanced"))
+                      ("balanced_opacity", "balanced"), ("footprint", "balanced"),
+                      ("input", "moment"), ("input", "projected"),
+                      ("input", "rgb_teacher"), ("input", "visible_teacher"),
+                      ("moment", "visible_teacher"), ("projected", "visible_teacher"),
+                      ("rgb_teacher", "visible_teacher"),
+                      ("moment", "center"), ("moment", "thin"), ("moment", "align"),
+                      ("moment", "center_align"), ("projected", "center_align"))
         for a, b in comparison:
             if a not in predictions or b not in predictions:
                 continue

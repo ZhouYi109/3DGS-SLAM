@@ -375,3 +375,58 @@ diagnostics. Report whole-map scores
 and scores on held-out returns within 12 cm of a pair center. Camera
 appearance stays fixed during fitting, with identical blended SH for
 all merged replacements.
+
+## E302 · Camera-visible contributions of fixed merges
+
+Use the FastGS runtime and source paths for E301 and the existing
+MID360 evaluators. Reuse the output of the full E301 merge run.
+
+```bash
+stage=$root/FAST-LIVO2/runs/E302
+e301=$root/FAST-LIVO2/runs/E301
+e298=$root/FAST-LIVO2/runs/E298
+e299=$root/FAST-LIVO2/runs/E299
+a=$e301/edit-full
+base=$e298/pilot/free/map.ply
+export PYTHONPATH="$stage/source:$e301/source:$PYTHONPATH"
+python "$stage/source/fit_mid360_visible_merges.py" "$base" "$a/projected.ply" \
+    "$a/moment.ply" "$a/merge_support.npz" "$a/merge.json" "$packets" "$cameras" "$stage/edit"
+python "$e301/source/score_mid360_ray_window.py" "$cameras" "$packets" "$e298/verified" \
+    "$base" "$e299/rays-reuse.so" "$e298/pilot" "$e293/regions.npz" "$stage/assessment-full" \
+    --manifest "$stage/edit/manifest.json" --merge-support "$a/merge_support.npz"
+```
+
+Compare RGB-only distillation from the input map and the same RGB loss
+plus composited visibility matching. A binary feature marks the donors
+or replacements, with all other splats still participating in occlusion.
+Both arms optimize the same six bounded parameters per replacement.
+Normal displacement, normal thickness, SH, donor membership, and
+all unedited splats stay fixed. Fit on 117 views from fold A at the
+native camera resolution. Check projected RGB and visibility matching
+on 116 views from fold B and use the 166 untouched test poses for
+measured surface depth and image quality. Fold B participated in the
+earlier selection of donors.
+
+## E303 · Separate center correction from normal shape changes
+
+Reuse the same E301 donors, merged SH and opacity. The covariance
+comparison uses the measured normal of the planar model as the common
+reference. Separately project the center, rescale covariance along
+the normal, or zero the tangent-normal covariance terms while holding
+normal variance fixed. The center-and-alignment variant preserves this
+normal variance too. Use the same 166 held-out frames for all arms.
+
+```bash
+stage=$root/FAST-LIVO2/runs/E303
+e301=$root/FAST-LIVO2/runs/E301
+e298=$root/FAST-LIVO2/runs/E298
+e299=$root/FAST-LIVO2/runs/E299
+a=$e301/edit-full
+base=$e298/pilot/free/map.ply
+export PYTHONPATH="$stage/source:$e301/source:$PYTHONPATH"
+python "$stage/source/ablate_mid360_surface_projection.py" "$base" "$a/moment.ply" \
+    "$a/projected.ply" "$a/merge_support.npz" "$stage/edit"
+python "$stage/source/score_mid360_ray_window.py" "$cameras" "$packets" "$e298/verified" \
+    "$base" "$e299/rays-reuse.so" "$e298/pilot" "$e293/regions.npz" "$stage/assessment-full" \
+    --manifest "$stage/edit/manifest.json" --merge-support "$a/merge_support.npz"
+```
