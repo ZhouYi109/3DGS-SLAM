@@ -241,3 +241,17 @@ python "$script" prepare "$low" "$out/inputs"
 Rerun projection, SPNet and MapAnything as in E275 and LiDAR-VGGT as in E276, using `$out/inputs` for prediction. The primary score uses `$old/inputs` as the mask source, so both densities are tested on the same sensor-valid pixels withheld from the original prompts. Report a secondary check with `$out/inputs` as the mask source to include the pixels whose prompts were removed. Use the old and new prediction directories together in a paired audit for each method to check error on the same covered pixels.
 
 For the Gaussian-LIC2 + SPNet map, use the E273 train command with `$low`, the E226 baseline configuration and run ID `E280`. Keep `$data` for the standalone test. Export the new expected depth via the E279 `--export-depth` option and compare it with the cached E273 map depths in `$data/results/E279/maps/depth/lic_spnet` using the E275 mask and common coverage. No other maps or standalone RGB-only models require new inference.
+
+## E281 · SPNet surface initialization with native InstantGS optimization
+
+With the E226 split, E273 SPNet weights, and existing InstantGS and gsplat runtimes on Naga, upload the Python entry points and the runner to `~/remotecode-bit/slam-deploy/mid360_gs`. Use a fresh result directory.
+
+```bash
+root=$HOME/remotecode-bit
+bash "$root/slam-deploy/mid360_gs/run_tum_instant_surface.sh" \
+    "$root/datasets/tum/E226/results/E281"
+```
+
+The three branches use the TUM 499/72 train/test split, the native 1,000-iteration InstantGS schedule, and the same RGB optimization, camera parameters and rasterizer. The raw branch uses the original E226 point seed. Both SPNet branches predict every sixth training frame and project the sampled depth to world space. A candidate needs depth agreement in at least one neighboring training keyframe. A 2.5 cm voxel filter retains the original measured seeds and selects representatives from supported predictions in previously empty voxels.
+
+The fused branch uses InstantGS's default initial covariances. The surface branch fits local PCA frames on the same seed, initializes planar neighborhoods with tangential axes and a thickness based on normal-direction spread, and keeps the native optimizer's initial covariance elsewhere. The adapter initializes parameters immediately before InstantGS registers the training storage, using the original InstantGS schedule, density control, and renderer. `initial-shapes.json` reports the applied covariances. `total.seconds` spans preparation through the 72-frame render and RGB scoring within each variant. The last depth audit is timed separately from those branch totals and compares the same E275 sensor-valid pixels across the three maps.

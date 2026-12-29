@@ -23,7 +23,7 @@ def sparse_depth(path, shape):
 
 
 @torch.inference_mode()
-def predict(data, weights, output):
+def predict(data, weights, output, stride=1):
     from SPNet.src.networks import V2Net
 
     started = perf_counter()
@@ -36,7 +36,8 @@ def predict(data, weights, output):
     net = net.cuda().eval()
     output.mkdir(parents=True, exist_ok=False)
     stats = []
-    for index, name in enumerate(train):
+    selected = list(enumerate(train))[::stride]
+    for index, name in selected:
         with Image.open(data / "images" / name) as image:
             rgb = np.asarray(image.convert("RGB"), dtype=np.float32)
         depth = sparse_depth(data / "training_packets" / (name + ".bin"), rgb.shape[:2])
@@ -52,8 +53,8 @@ def predict(data, weights, output):
         prediction.astype("<f4", copy=False).tofile(output / f"{index:04d}.f32")
         stats.append(dict(frame=name, anchors=int(observed.sum()),
                           mean_signed_m=float(residual.mean()), mae_m=float(np.abs(residual).mean())))
-        if (index + 1) % 50 == 0 or index + 1 == len(train):
-            print(f"SPNet {index + 1}/{len(train)}", flush=True)
+        if len(stats) % 50 == 0 or len(stats) == len(selected):
+            print(f"SPNet {len(stats)}/{len(selected)}", flush=True)
     (output / "summary.json").write_text(json.dumps(dict(frames=stats, wall_s=perf_counter() - started)))
 
 
@@ -63,6 +64,9 @@ if __name__ == "__main__":
     parser.add_argument("spnet_source", type=Path, help="Directory containing the official SPNet package")
     parser.add_argument("weights", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--stride", type=int, default=1, help="Predict every Nth training frame")
     args = parser.parse_args()
+    if args.stride < 1:
+        parser.error("--stride must be positive")
     sys.path.insert(0, str(args.spnet_source))
-    predict(args.data, args.weights, args.output)
+    predict(args.data, args.weights, args.output, args.stride)
