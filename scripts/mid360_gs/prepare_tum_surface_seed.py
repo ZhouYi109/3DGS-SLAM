@@ -71,7 +71,7 @@ def prepare_measured(data, output):
     print(info, flush=True)
 
 
-def prepare(data, predictions, output):
+def prepare(data, predictions, output, voxel_m=.025):
     started = perf_counter()
     train = (data / "train.txt").read_text().splitlines()
     test = (data / "test.txt").read_text().splitlines()
@@ -112,7 +112,7 @@ def prepare(data, predictions, output):
         colors.append(rgb[y[keep], x[keep]])
 
     all_points = np.concatenate(points)
-    voxels = np.floor(all_points / .025).astype(np.int32)
+    voxels = np.floor(all_points / voxel_m).astype(np.int32)
     _, keep = np.unique(voxels, axis=0, return_index=True)
     xyz = all_points[keep]
     if np.count_nonzero(keep < len(measured.points)) != len(measured.points):

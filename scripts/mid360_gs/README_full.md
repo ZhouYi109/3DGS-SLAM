@@ -48,3 +48,51 @@ python -u "$root/slam-deploy/mid360_gs/E292/diagnose_mid360_spnet.py" \
 ```
 
 The main counterfactual reuses the CUDA rasterizer on the existing tile intersections, with zero alpha for all projected Gaussian centers at camera-axis depth below 20 m. The original full rendering is verified against the archived E291 rays and the same low-level rasterizer. A separate contribution trace reports approximate individual weights and also supports a return-relative cut for rays whose reconstructed full depth matches the renderer within 5 mm. The additive squared-error attribution compares the full-ray depth change with the far-only depth change on rays having far-only alpha at least 0.1 in both maps. The saved PLYs do not provide individual Gaussian lineage. `summary.json` gives the five largest frame-level squared-error increases and the all-ray check. `rays.csv` and `examples.json` preserve shared ray depths, optical layer statistics, and dropped coverage rays.
+
+## E293 · MID360 InstantGS initialization with measured depth supervision
+
+Use the E283 CUDA build, E291 deskewed packets and SPNet weights on the existing Naga.
+Stage the following files together in `$HOME/remotecode-bit/slam-deploy/mid360_gs/E293`.
+
+- `prepare_mid360_instant.py`, `prepare_tum_surface_seed.py`, `predict_tum_spnet.py`
+- `train_instant_depth.py`, `train_instant_surface.py`, `run_mid360_instant.sh`
+- `score_mid360_lidar.py`, `score_tum_rgbd.py`, `audit_mid360_instant.py`
+- `compare_mid360_instant.py` for paired repeats
+
+```bash
+cd "$HOME/remotecode-bit/slam-deploy/mid360_gs/E293"
+bash run_mid360_instant.sh E293-2x
+```
+
+Choose a fresh run name for each repeat. The input builder aliases E038's FAST-LIVO2
+`images_fast.bin` as the training camera file and takes the first training return per 5 cm voxel.
+Both arms retain the measured seeds. The on arm also runs SPNet on training frames and adds
+one predicted sample per empty voxel from an 8-pixel grid with at least one adjacent training
+frame agreeing within 2.5 cm plus 1% of depth. Both arms use 1–40 m, local PCA initialization,
+the same measured-only Smooth L1 depth callback and the same native RGB training schedule.
+The default 160×100 stage hit the packed contributor limit with the larger cloud. Start both
+at 320×200, then switch to 640×400 at step 600. Keep the default 1,000-iteration setting.
+
+Run directories under `InstantGS-repro/runs` contain separate seed, prediction, training,
+test and branch wall times. The branch wall clock includes seed generation and any prediction.
+Shared packet conversion, warm-up and paired diagnostics are separate.
+`regions.json` uses the projected held-out ray center and measured depth to count distinct
+training scans within 10 cm. Low support means at or below the first quartile within each
+of 1–5, 5–10, 10–20 and 20–40 m, including ties. A pair of returns within 12 pixels
+with a depth gap exceeding both 1 m and 15% of the nearer range flags a possible occlusion.
+Separate near and far sides, excluding ambiguous layers from the side-specific masks.
+Repeat at 8 and 16 pixels for sensitivity. Differences are on minus off, with descriptive
+95% intervals from 2,000 paired circular block resamples of eight held-out frames each.
+
+The optional second argument reuses both initialization clouds from the primary run. The
+resulting repeat wall times exclude seed preparation. The comparison script identifies
+the frame with the largest absolute contribution to the primary paired MAE difference
+and reports its influence separately, keeping all frames in the main evaluation.
+
+```bash
+runs=$HOME/remotecode-bit/InstantGS-repro/runs
+for i in 2 3; do
+    bash run_mid360_instant.sh E293-repeat-$i "$runs/E293-2x"
+done
+python compare_mid360_instant.py "$runs/E293-2x" "$runs/E293-repeat-2" "$runs/E293-repeat-3"
+```

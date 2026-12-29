@@ -1,4 +1,4 @@
-"""Add RGB-D supervision to the native InstantGS training update on TUM."""
+"""Add RGB-D supervision to the native InstantGS training update on TUM or MID360."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -43,8 +43,9 @@ class DepthGradient:
         data = args.training_depth
         train = (data / "train.txt").read_text().splitlines()
         test = (data / "test.txt").read_text().splitlines()
-        if len(set(train)) != 499 or len(set(test)) != 72 or set(train) & set(test):
-            raise ValueError("Expected the frozen 499/72 TUM split")
+        if ((len(train), len(test)) not in {(499, 72), (1157, 166)}
+                or len(set(train + test)) != len(train) + len(test)):
+            raise ValueError("Expected a frozen TUM or MID360 split")
         if args.completion is not None:
             entries = json.loads((args.completion / "summary.json").read_text())["frames"]
             if [row["frame"] for row in entries] != train:
@@ -54,8 +55,8 @@ class DepthGradient:
         poses = {p.name: p for p in read_extrinsics_binary(str(data / "sparse/0/images.bin")).values()}
         sizes = sorted({cam.resolution_key for cam in cameras})
         camera_rows = [(cam.image_name + ".png", cam.resolution_key) for cam in cameras]
-        if {name for name, _ in camera_rows} != set(train):
-            raise ValueError("Native training cameras do not match the fixed TUM training frames")
+        if {name for name, _ in camera_rows} != set(train) or sorted(poses)[::8] != test:
+            raise ValueError("Native cameras do not match the frozen split")
         train_ids = {name: i for i, name in enumerate(train)}
         near, far = json.loads((data / "protocol.json").read_text())["depth_range"]
         shape = (intr.height, intr.width)
