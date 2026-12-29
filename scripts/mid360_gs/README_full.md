@@ -96,3 +96,27 @@ for i in 2 3; do
 done
 python compare_mid360_instant.py "$runs/E293-2x" "$runs/E293-repeat-2" "$runs/E293-repeat-3"
 ```
+
+## E295 · MID360 InstantGS completed depth supervision
+
+Stage the updated training entry point, runner and `compare_mid360_supervision.py`
+alongside the other E293 scripts. Reuse E293's training-only predictions and the same
+fused seed for both new runs. C pools measured and predicted valid pixels in a single
+Smooth L1 mean weighted by 0.25. D uses two separate means, weighted by 0.25 for measured
+and 0.05 for predicted. A measured target takes precedence at each resolution in both runs.
+
+```bash
+runs=$HOME/remotecode-bit/InstantGS-repro/runs
+for id in E295 E295-repeat-2 E295-repeat-3; do
+    bash run_mid360_instant.sh "$id" "$runs/E293-2x" supervision
+done
+python compare_mid360_supervision.py \
+    --baselines "$runs/E293-2x" "$runs/E293-repeat-2" "$runs/E293-repeat-3" \
+    --experiments "$runs/E295" "$runs/E295-repeat-2" "$runs/E295-repeat-3"
+```
+
+The comparison checks camera metadata, training sample counts and held-out ray order.
+It uses the intersection of all twelve maps at alpha 0.5, the E293 sensor-defined regions,
+and per-map coverage measured before intersection. E295 wall time excludes cached seed
+generation and cached SPNet inference. The first E293 A and B runs include their corresponding
+preparation. All repeats exclude shared conversion and paired scoring.

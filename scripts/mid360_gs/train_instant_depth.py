@@ -23,18 +23,19 @@ def reduce_targets(measured, predicted, height, width):
     """Prefer a real sample nearest each low-resolution pixel center, then a prediction."""
     step_y, step_x = measured.shape[0] // height, measured.shape[1] // width
     if measured.shape != (height * step_y, width * step_x):
-        raise ValueError("Expected integer InstantGS resolution levels for TUM")
+        raise ValueError("Expected integer InstantGS resolution levels")
     center = ((step_y - 1) / 2, (step_x - 1) / 2)
     offsets = sorted(np.ndindex(step_y, step_x), key=lambda p: sum((a - b) ** 2 for a, b in zip(p, center)))
     output = np.zeros((height, width), dtype=np.float32)
     for y, x in offsets:
         samples = measured[y::step_y, x::step_x]
         np.copyto(output, samples, where=output == 0)
-    count = int(np.count_nonzero(output))
+    observed = output > 0
+    count = int(observed.sum())
     if predicted is not None:
         y, x = offsets[0]
         np.copyto(output, predicted[y::step_y, x::step_x], where=output == 0)
-    return output, (count, int(np.count_nonzero(output)) - count)
+    return output, observed, (count, int(np.count_nonzero(output)) - count)
 
 
 class DepthGradient:
@@ -70,13 +71,17 @@ class DepthGradient:
             return [reduce_targets(real, pred, *size) for size in sizes]
 
         targets = [np.empty((len(train), *size), dtype=np.float32) for size in sizes]
+        observed = [np.empty((len(train), *size), dtype=bool) for size in sizes] if args.completion else None
         counts = np.zeros((len(sizes), len(train), 2), dtype=np.int64)
         with ThreadPoolExecutor(max_workers=4) as workers:
             for row, values in enumerate(workers.map(load_frame, train)):
-                for level, (target, count) in enumerate(values):
+                for level, (target, measured_mask, count) in enumerate(values):
                     targets[level][row] = target
+                    if observed is not None:
+                        observed[level][row] = measured_mask
                     counts[level, row] = count
         targets = [torch.from_numpy(level).cuda() for level in targets]
+        self.observed = [torch.from_numpy(level).cuda() for level in observed] if observed is not None else None
         views = np.broadcast_to(np.eye(4, dtype=np.float32), (len(train), 4, 4)).copy()
         for row, name in enumerate(train):
             views[row, :3, :3] = qvec2rotmat(poses[name].qvec)
@@ -101,10 +106,11 @@ class DepthGradient:
             self.batches[iteration] = (targets[level], torch.tensor(rows, device="cuda"), views[rows],
                                        k.expand(len(rows), -1, -1).contiguous(), height, width, level)
         self.weight = args.depth_weight
+        self.completion_weight = args.completion_weight
         self.levels = [dict(height=h, width=w, camera_visits=int(visits[i]),
                             measured_samples=int(sampled[i, 0]), completed_samples=int(sampled[i, 1]))
                        for i, (h, w) in enumerate(sizes)]
-        self.stats = views.new_zeros((len(sizes), 3), dtype=torch.float64)
+        self.stats = views.new_zeros((len(sizes), 4), dtype=torch.float64)
         self.calls = set()
         torch.cuda.synchronize()
         self.load_s = perf_counter() - started
@@ -123,7 +129,20 @@ class DepthGradient:
         valid = (target > 0) & (alpha[..., 0].detach() >= .5)
         error = F.smooth_l1_loss(depth[..., 0], target, beta=.03, reduction="none")
         support = valid.sum()
-        loss = (error * valid).sum() / support.clamp_min(1)
+        measured_support = support
+        if self.observed is None:
+            loss = (error * valid).sum() / support.clamp_min(1)
+        else:
+            observed = self.observed[level].index_select(0, rows)
+            measured = valid & observed
+            measured_support = measured.sum()
+            if self.completion_weight is None:
+                loss = (error * valid).sum() / support.clamp_min(1)
+            else:
+                completed = valid & ~observed
+                measured_loss = (error * measured).sum() / measured_support.clamp_min(1)
+                completed_loss = (error * completed).sum() / (support - measured_support).clamp_min(1)
+                loss = measured_loss + (self.completion_weight / self.weight) * completed_loss
         # InstantGS's packed RGB backward sums per-view means across the batch.
         grads = torch.autograd.grad(loss * (self.weight * len(rows)), params)
         gradient = torch.cat([grad.detach().reshape(len(center), -1) for grad in grads], dim=1)
@@ -132,14 +151,17 @@ class DepthGradient:
             self.stats[level, 0] += support.detach()
             self.stats[level, 1] += loss.detach()
             self.stats[level, 2] += 1
+            self.stats[level, 3] += measured_support.detach()
         return gradient
 
     def report(self, path):
         if self.calls != self.batches.keys():
             raise RuntimeError("Missing depth supervision in the native training loop")
-        for level, (support, loss, steps) in zip(self.levels, self.stats.tolist(), strict=True):
-            level.update(contributing_samples=int(support), mean_depth_loss=loss / steps)
-        report = dict(weight=self.weight, steps=len(self.calls), load_s=self.load_s, levels=self.levels)
+        for level, (support, loss, steps, measured) in zip(self.levels, self.stats.tolist(), strict=True):
+            level.update(contributing_samples=int(support), contributing_measured_samples=int(measured),
+                         contributing_completed_samples=int(support - measured), mean_depth_loss=loss / steps)
+        report = dict(weight=self.weight, completion_weight=self.completion_weight, steps=len(self.calls),
+                      load_s=self.load_s, levels=self.levels)
         path.write_text(json.dumps(report, indent=2) + "\n")
 
 
@@ -149,9 +171,14 @@ def main():
     parser.add_argument("--depth-report", type=Path, required=True)
     parser.add_argument("--completion", type=Path)
     parser.add_argument("--depth-weight", type=float, default=.25)
+    parser.add_argument("--completion-weight", type=float,
+                        help="Use separate measured and completed means with this completed weight")
     args, instant_args = parser.parse_known_args()
     if not np.isfinite(args.depth_weight) or args.depth_weight <= 0:
         parser.error("--depth-weight must be finite and positive")
+    if args.completion_weight is not None and (args.completion is None or
+            not np.isfinite(args.completion_weight) or args.completion_weight <= 0):
+        parser.error("--completion-weight requires --completion and a positive finite weight")
     providers = []
 
     def prepare(scene, opt, schedule):
