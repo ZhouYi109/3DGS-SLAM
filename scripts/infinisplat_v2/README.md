@@ -226,3 +226,27 @@ E069 associates points within 3 cm cells. Each group contains at most one observ
 Keep E069/world.pt, membership.pt, merge.json and the E057 protocol and cameras together. The int32 membership tensor maps original rows (split by by_source) to merged indices. The map keeps one physical copy per merged surface sample. E070 interpolates optical thickness between two temporal neighbors, counting shared rows once. E071 renders expected depth and alpha of the dominant block at the query pose, reduces secondary opacity at depth conflicts and increases it in holes. E072 chooses the pair by projecting the query pose onto keyframe trajectory segments. The benchmark still uses the original intrinsics and clipping distances. E073 uses E068 with no association and ordinary temporal interpolation.
 
 For timing, E068 summary includes fitting and nearest rendering. E069 merge.json records the separate build and save. The summaries of render_surface.py report renderer setup in merge_s and the same value under setup_s in render_config.json. Their wall_s includes loading, setup, rendering, output and scoring. Add E069 build_wall_s once to include building the fused map. Only E071 and E072 make an extra depth pass at each blended query.
+
+## E289 · MID360 self-estimated pose comparison
+
+Use the E272 runtime above. On Naga, pass the E038 directory with rectified images and the original E035 registration timestamps. With the pinned InfiniSplat weights, infer four RGB views at a time with two overlap anchors. The E035 files select synchronized frame IDs. The inference receives images alone, using `da3-pose`, long side 518, zero refinement, and the same effective camera poses as the mapping runner. Save only the poses and the inference timing.
+
+```bash
+root=$HOME/remotecode-bit
+infini=$root/InfiniSplat-v2
+out=$infini/runs/E289
+sfm=$root/COLMAP/E035
+time python -u "$out/pose_mid360.py" "$root/datasets/mid360/E038" \
+    "$sfm/frames.csv" "$sfm/global_poses/camera_m.tum" \
+    "$infini/weights" "$out/exact_poses.json.zlib"
+```
+
+Copy the compressed pose data to the local mirror. The scorer needs E034 FAST-LIVO2 and Lightning-LM IMU trajectories, E035's metric COLMAP camera trajectory, and `datasets/mid360/calib.json`. It interpolates the SLAM trajectories to the calibrated RGB exposure times and compares optical camera poses. The E035 trajectory uses the same source exposure IDs and its original LiDAR-derived metric scale.
+
+```powershell
+$root = '../remotecode-bit'
+$out = "$root/InfiniSplat-v2/runs/E289"
+uv run --python 3.12 --with numpy --with scipy --with matplotlib python scripts/infinisplat_v2/compare_mid360_poses.py $root "$out/exact_poses.json.zlib" "$out/exact"
+```
+
+Local rotation compares adjacent camera pairs without reference alignment. Local translation direction uses the same pairs with FAST-LIVO2 motion at least 0.2 m. Overlapping windows yield repeated observations of some pairs. For the full trajectory, chain similarities through shared RGB anchors before using any reference. Compare tracks after full-sequence rigid alignment to FAST-LIVO2 for Lightning-LM and COLMAP and similarity alignment for InfiniSplat. A second InfiniSplat alignment fits the first 66 poses and scores the remaining 265. These are relative comparisons on a sequence with no external trajectory ground truth. `summary.json`, `local_pairs.csv`, `submap_links.csv`, the aligned TUM tracks, and `trajectories.png` record the results. The optional `--archived-protocol` uses the saved E055 matrices and linearly interpolates COLMAP centers with spherical interpolation of the rotations because the frame lists differ by one source index.
