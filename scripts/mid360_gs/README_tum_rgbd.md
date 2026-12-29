@@ -339,3 +339,29 @@ python "$root/slam-deploy/mid360_gs/diagnose_tum_ray_layers.py" "$data" \
 ```
 
 The main layer is the foremost 10 cm depth window containing at least 30% of the normalized ray weight. Use its weighted median as the representative depth. The sensitivity runs use 7.5 cm with 35% and 15 cm with 25%. A Kinect-depth match means within 10 cm. The mixing category requires a match and at least 20% weight at least 25 cm from that first layer. The surface-offset categories require a main layer at least 25 cm from Kinect and under 10% weight near Kinect. The combined category also requires the expected depth to move at least 20 cm from the main layer and at least 20% weight outside the 25 cm neighborhood. The remaining rays stay unresolved. For independently supported references, reproject the Kinect depth point into the four neighboring holdout frames and require two to agree within 5 cm in a 3×3 neighborhood.
+
+## E287 · MapAnything with depth prompts in all four views
+
+Reuse the E275 camera split, target depth prompts, and model weights. For each holdout query, project the same training point pool into its three context views using their own camera poses. Each context pixel keeps the nearest projected camera-axis depth. Freeze the 72 target prompts and use the E275 audit for all three arms. SPNet takes the target alone. Both MapAnything arms take the same four views and camera parameters.
+
+```bash
+root=$HOME/remotecode-bit
+map=$root/MapAnything
+data=$root/datasets/tum/E226
+old=$data/results/E275
+out=$data/results/E287
+mkdir "$out"
+script=$root/slam-deploy/mid360_gs/compare_tum_depth_completion.py
+ckpt=$root/Gaussian-LIC2/official/src/Gaussian-LIC/ckpt
+source "$root/InstantGS-repro/activate.sh"
+export PYTHONPATH="$root/InstantGS-repro/src:$root/InfiniSplat-v2/python:$root/FastGS/python"
+python "$script" prepare-context "$data" "$out/context-inputs" "$old/inputs"
+python "$script" predict "$data" "$out/spnet" "$old/inputs" spnet --weights "$ckpt/Large_300.pth" --spnet-source "$ckpt"
+export HF_HUB_OFFLINE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export PYTHONPATH="$map/upstream:$map/python:$root/InfiniSplat-v2/python:$root/FastGS/python:$root/Faster-GS/python:$root/SGS-SLAM/python"
+python "$script" predict "$data" "$out/query-only" "$old/inputs" mapanything --weights "$map/weights" --dinov2-source "$map/dinov2"
+python "$script" predict "$data" "$out/all-views" "$old/inputs" mapanything --weights "$map/weights" --dinov2-source "$map/dinov2" --context-inputs "$out/context-inputs"
+python "$script" audit "$data" "$out/comparison" "$old/inputs" "spnet=$out/spnet" "query_only=$out/query-only" "all_views=$out/all-views"
+```
+
+The all-view arm writes the target depth and a separate array with three context maps per query. The context order is stored in `context-inputs/context.json`. The three context images come from training, so the original audit scores only the target. Each branch logs per-query processing wall time and its full prediction wall time. The latter includes loading the model and saving the requested outputs. The extra context projection is timed separately.

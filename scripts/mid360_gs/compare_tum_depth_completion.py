@@ -94,7 +94,56 @@ def projection(depth):
     return np.where(distance <= 2.0, depth[tuple(indices)], 0)
 
 
-def predictors(method, weights, spnet_source, dinov2_source, input_info, data):
+def prepare_context(data, inputs, output):
+    """Project each frozen query's training point pool into its three RGB context views."""
+    start = perf_counter()
+    info = json.loads((inputs / "inputs.json").read_text())
+    train = set(frames(data, "train"))
+    near, far = json.loads((data / "protocol.json").read_text())["depth_range"]
+    k = np.asarray(info["intrinsics"])
+    # Match prepare(): floor coordinates in the original pixel-edge convention.
+    cx, cy = k[:2, 2] + .5
+    world_to_camera = {name: np.linalg.inv(pose) for name, pose in info["poses"].items()}
+
+    @lru_cache(maxsize=32)
+    def points(name):
+        with (data / "training_packets" / f"{name}.bin").open("rb") as stream:
+            *_, count = struct.unpack("<8di", stream.read(68))
+            return np.frombuffer(stream.read(), dtype="<f4").reshape(count, 9)[:, :3]
+
+    output.mkdir(parents=True, exist_ok=False)
+    records = []
+    for row in info["frames"]:
+        target, sources = row["frame"], row["sources"]
+        context = sources[:3]
+        if len(set(context)) != 3 or target in train or not set(sources) <= train:
+            raise ValueError(f"Unexpected training point sources for {target}")
+        target_depth = np.load(inputs / f"{target}.npy")
+        height, width = target_depth.shape
+        world = np.concatenate([points(name) for name in sources])
+        anchors = []
+        for name in context:
+            pose = world_to_camera[name]
+            x, y, z = (world @ pose[:3, :3].T + pose[:3, 3]).T
+            valid = (near <= z) & (z <= far)
+            x, y, z = x[valid], y[valid], z[valid]
+            u = np.floor(k[0, 0] * x / z + cx).astype(np.intp)
+            v = np.floor(k[1, 1] * y / z + cy).astype(np.intp)
+            inside = (u >= 0) & (u < width) & (v >= 0) & (v < height)
+            depth = np.full((height, width), np.inf, dtype=np.float32)
+            np.minimum.at(depth, (v[inside], u[inside]), z[inside])
+            depth[~np.isfinite(depth)] = 0
+            if not np.any(depth):
+                raise ValueError(f"No depth prompts in {target}'s context view {name}")
+            anchors.append(depth)
+        np.save(output / f"{target}.npy", np.stack(anchors))
+        records.append(dict(frame=target, context=context, source_points=len(world),
+                            target_anchors=int(np.count_nonzero(target_depth)),
+                            context_anchors=[int(np.count_nonzero(depth)) for depth in anchors]))
+    save_json(output / "context.json", dict(frames=records, wall_s=perf_counter() - start))
+
+
+def predictors(method, weights, spnet_source, dinov2_source, input_info, data, context_inputs=None):
     if method == "projection":
         return lambda depth, row: projection(depth)
 
@@ -145,15 +194,28 @@ def predictors(method, weights, spnet_source, dinov2_source, input_info, data):
     @torch.inference_mode()
     def predict(depth, row):
         target = view(row["frame"])
-        target["depth_z"] = np.pad(depth, ((5, 5), (2, 2)))
         views = [target, *(view(name) for name in row["sources"][:3])]
+        prompts = (depth,)
+        if context_inputs is not None:
+            context_depths = np.load(context_inputs / f"{row['frame']}.npy")
+            if context_depths.shape != (3, *depth.shape):
+                raise ValueError(f"Unexpected context depth shape for {row['frame']}")
+            prompts += tuple(context_depths)
+        for input_view, prompt in zip(views, prompts):
+            input_view["depth_z"] = np.pad(prompt, ((5, 5), (2, 2)))
         inputs = preprocess_inputs(views, resize_mode="fixed_size", size=(644, 490))
         # Padding preserves the exact sparse inputs instead of losing samples during a resize.
-        observed = inputs[0]["depth_z"].squeeze().numpy()[5:-5, 2:-2]
-        if not np.array_equal(observed, depth):
-            raise ValueError("MapAnything preprocessing changed the shared sparse prompts")
-        prediction = model.infer(inputs, apply_mask=False)[0]["depth_z"][0, 5:-5, 2:-2, 0]
-        return prediction.float().cpu().numpy()
+        for input_view, prompt in zip(inputs, prompts):
+            observed = input_view["depth_z"].squeeze().numpy()[5:-5, 2:-2]
+            if not np.array_equal(observed, prompt):
+                raise ValueError("MapAnything preprocessing changed the sparse prompts")
+        predictions = model.infer(inputs, apply_mask=False)
+        if context_inputs is None:
+            return predictions[0]["depth_z"][0, 5:-5, 2:-2, 0].float().cpu().numpy()
+        if len(predictions) != len(views):
+            raise ValueError("Expected one depth prediction per view")
+        return np.stack([prediction["depth_z"][0, 5:-5, 2:-2, 0].float().cpu().numpy()
+                         for prediction in predictions])
 
     return predict
 
@@ -162,9 +224,12 @@ def predict(args):
     inputs = json.loads((args.inputs / "inputs.json").read_text())
     rows = inputs["frames"][:args.limit]
     start = perf_counter()
-    run = predictors(args.method, args.weights, args.spnet_source, args.dinov2_source, inputs, args.data)
+    run = predictors(args.method, args.weights, args.spnet_source, args.dinov2_source, inputs, args.data,
+                     args.context_inputs)
     load_s = perf_counter() - start
     args.output.mkdir(parents=True, exist_ok=False)
+    if args.context_inputs is not None:
+        (args.output / "context").mkdir()
     times = []
     for index, row in enumerate(rows, 1):
         frame = row["frame"]
@@ -172,6 +237,11 @@ def predict(args):
         started = perf_counter()
         prediction = run(depth, row)
         times.append(perf_counter() - started)
+        if args.context_inputs is not None:
+            if prediction.shape != (4, *depth.shape):
+                raise ValueError(f"Expected four depth maps for {frame}")
+            np.save(args.output / "context" / f"{frame}.npy", prediction[1:])
+            prediction = prediction[0]
         if prediction.shape != depth.shape:
             raise ValueError(f"Unexpected prediction shape for {frame}")
         np.save(args.output / f"{frame}.npy", prediction.astype(np.float32, copy=False))
@@ -179,6 +249,8 @@ def predict(args):
             print(f"{args.method} {index}/{len(rows)}", flush=True)
     save_json(args.output / "timing.json", dict(
         frames=len(rows), model_load_s=load_s, inference_s=sum(times), wall_s=perf_counter() - start,
+        output_depth_maps=len(rows) * (4 if args.context_inputs is not None else 1),
+        per_query_s=times,
     ))
 
 
@@ -238,7 +310,7 @@ def audit(data, inputs, runs, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("prepare", "predict", "audit"):
+    for command in ("prepare", "prepare-context", "predict", "audit"):
         sub = commands.add_parser(command)
         sub.add_argument("data", type=Path)
         sub.add_argument("output", type=Path)
@@ -250,12 +322,17 @@ def main():
             sub.add_argument("--spnet-source", type=Path)
             sub.add_argument("--dinov2-source", type=Path)
             sub.add_argument("--limit", type=int)
+            sub.add_argument("--context-inputs", type=Path, help="Prepared sparse prompts for three context views")
         if command == "audit":
             sub.add_argument("runs", nargs="+", metavar="METHOD=DIR")
     args = parser.parse_args()
     if args.command == "prepare":
         prepare(args.data, args.output)
+    elif args.command == "prepare-context":
+        prepare_context(args.data, args.inputs, args.output)
     elif args.command == "predict":
+        if args.context_inputs is not None and args.method != "mapanything":
+            parser.error("--context-inputs is only supported for MapAnything")
         predict(args)
     else:
         audit(args.data, args.inputs, args.runs, args.output)
