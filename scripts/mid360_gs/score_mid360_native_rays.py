@@ -9,6 +9,18 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 
+def gaussian_tables(center, scales, rotation, opacity):
+    if not len(center) or not np.isfinite(scales).all() or np.any(scales <= 0):
+        raise ValueError("Invalid Gaussian scales or empty map")
+    inverse = rotation.transpose(0, 2, 1) / scales[:, :, None]
+    radius = 4 * np.linalg.norm(rotation * scales[:, None, :], axis=2)
+    params = np.column_stack((center, opacity, inverse.reshape(-1, 9)))
+    bounds = np.column_stack((center-radius, center+radius))
+    if not np.isfinite(params).all() or np.any((opacity < 0) | (opacity > 1)):
+        raise ValueError("Invalid Gaussian parameters")
+    return params, bounds
+
+
 def renderer(path):
     library = ctypes.CDLL(str(path.resolve()))
     matrix = np.ctypeslib.ndpointer(dtype=np.float64, ndim=2, flags="C_CONTIGUOUS")
@@ -17,14 +29,7 @@ def renderer(path):
     render.restype = None
 
     def evaluate(center, scales, rotation, opacity, rays):
-        if not len(center) or not np.isfinite(scales).all() or np.any(scales <= 0):
-            raise ValueError("Invalid Gaussian scales or empty map")
-        inverse = rotation.transpose(0, 2, 1) / scales[:, :, None]
-        radius = 4 * np.linalg.norm(rotation * scales[:, None, :], axis=2)
-        params = np.column_stack((center, opacity, inverse.reshape(-1, 9)))
-        bounds = np.column_stack((center-radius, center+radius))
-        if not np.isfinite(params).all() or np.any((opacity < 0) | (opacity > 1)):
-            raise ValueError("Invalid Gaussian parameters")
+        params, bounds = gaussian_tables(center, scales, rotation, opacity)
         result = np.empty((len(rays), 4))
         render(params, bounds, len(params), rays, len(rays), result)
         return result

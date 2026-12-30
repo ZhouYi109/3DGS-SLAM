@@ -27,6 +27,39 @@ struct Hit {
     int id;
 };
 
+bool nearer(const Hit &a, const Hit &b) {
+    return a.distance < b.distance || (a.distance == b.distance && a.id < b.id);
+}
+
+struct DepthDerivative {
+    int index;
+    float value;
+};
+
+using DepthJacobian = std::vector<std::vector<DepthDerivative>>;
+
+// Differentiate the clipped line peak and the peak opacity along one center direction.
+std::array<double, 2> hit_direction(const double *p, const double *move,
+                                    const double *ray, const Hit &hit) {
+    double denominator=0., axial=0., radial=0.;
+    for (int a=0; a<3; ++a) {
+        double slope=0., offset=0., shift=0.;
+        for (int j=0; j<3; ++j) {
+            const double inverse = p[4+3*a+j];
+            slope += inverse * ray[j+3];
+            offset += inverse * (ray[j]-p[j]);
+            shift += inverse * move[j];
+        }
+        denominator += slope*slope;
+        axial += slope*shift;
+        radial += (offset+hit.distance*slope)*shift;
+    }
+    const double distance_derivative = hit.distance > near_range && hit.distance < far_range
+        ? axial/denominator : 0.;
+    const double opacity_derivative = hit.opacity < .999 ? hit.opacity*radial : 0.;
+    return {distance_derivative, opacity_derivative};
+}
+
 class Tree {
 public:
     Tree(const double *parameters, const double *bounds, int n)
@@ -163,9 +196,7 @@ extern "C" void render_native_rays(const double *parameters, const double *aabbs
         for (int i=0; i<count; ++i) {
             const double *ray = rays+6*i;
             tree.intersect({ray[0],ray[1],ray[2]}, {ray[3],ray[4],ray[5]}, hits, stack);
-            std::sort(hits.begin(), hits.end(), [](const Hit &a, const Hit &b) {
-                return a.distance < b.distance || (a.distance == b.distance && a.id < b.id);
-            });
+            std::sort(hits.begin(), hits.end(), nearer);
             double t = 1., depth = 0., first25 = missing, first50 = missing;
             for (const auto &hit : hits) {
                 const double weight = t*hit.opacity;
@@ -185,6 +216,78 @@ extern "C" void render_native_rays(const double *parameters, const double *aabbs
             result[3]=first50;
         }
     }
+}
+
+// Linearize expected depth on rays already covered by the baseline. The full
+// occluding context remains in the forward and suffix passes. Sort/support
+// changes contribute only to the separate finite-step replay.
+extern "C" void *make_native_depth_jacobian(const double *parameters, const double *aabbs,
+                                           int gaussians, const double *rays, int count,
+                                           int first_edit, const double *directions,
+                                           double *base, std::int64_t *offsets) {
+    Tree tree(parameters, aabbs, gaussians);
+    auto *jacobian = new DepthJacobian(count);
+    #pragma omp parallel
+    {
+        std::vector<Hit> hits;
+        std::vector<int> stack;
+        std::vector<double> incoming;
+        #pragma omp for schedule(dynamic, 128)
+        for (int row=0; row<count; ++row) {
+            const double *ray = rays+6*row;
+            tree.intersect({ray[0],ray[1],ray[2]}, {ray[3],ray[4],ray[5]}, hits, stack);
+            std::sort(hits.begin(), hits.end(), nearer);
+            incoming.clear();
+            double transmittance=1., moment=0.;
+            for (const auto &hit : hits) {
+                incoming.push_back(transmittance);
+                moment += (transmittance*hit.opacity)*hit.distance;
+                transmittance *= 1-hit.opacity;
+                if (transmittance < 1e-7)
+                    break;
+            }
+            const double alpha=1-transmittance;
+            const double depth=alpha > 0 ? moment/alpha : std::numeric_limits<double>::infinity();
+            base[2*row]=alpha;
+            base[2*row+1]=depth;
+            auto &entries=(*jacobian)[row];
+            if (alpha >= .5) {
+                double tail_alpha=0., tail_moment=0.;
+                for (int layer=static_cast<int>(incoming.size())-1; layer>=0; --layer) {
+                    const auto &hit=hits[layer];
+                    const int edit=hit.id-first_edit;
+                    if (edit >= 0) {
+                        const auto change=hit_direction(parameters+13*hit.id, directions+3*edit, ray, hit);
+                        const double contrast=hit.distance-depth-(tail_moment-depth*tail_alpha);
+                        const double entry=incoming[layer]*(hit.opacity*change[0]+change[1]*contrast)/alpha;
+                        if (std::abs(entry) > 1e-12)
+                            entries.push_back({edit, static_cast<float>(entry)});
+                    }
+                    tail_moment=hit.opacity*hit.distance+(1-hit.opacity)*tail_moment;
+                    tail_alpha=hit.opacity+(1-hit.opacity)*tail_alpha;
+                }
+            }
+            offsets[row+1]=static_cast<std::int64_t>(entries.size());
+        }
+    }
+    offsets[0]=0;
+    std::partial_sum(offsets, offsets+count+1, offsets);
+    return jacobian;
+}
+
+extern "C" void take_native_depth_jacobian(void *handle, const std::int64_t *offsets,
+                                          int *indices, float *values) {
+    const auto *jacobian = static_cast<const DepthJacobian *>(handle);
+    #pragma omp parallel for schedule(static)
+    for (std::size_t row=0; row<jacobian->size(); ++row) {
+        auto destination = offsets[row];
+        for (const auto &entry : (*jacobian)[row]) {
+            indices[destination]=entry.index;
+            values[destination]=entry.value;
+            ++destination;
+        }
+    }
+    delete jacobian;
 }
 
 extern "C" void *make_native_candidate_tree(const double *aabbs, int gaussians) {

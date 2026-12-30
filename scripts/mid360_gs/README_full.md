@@ -465,3 +465,48 @@ within comparable geometry strata and movement bounds. Output
 steps. The diagonal risk omits cross-edit terms and derivatives of
 visibility order changes. Use it for ranking and report the exact
 composited transfer audit alongside holdout results.
+
+## E305–E306 · Native LiDAR range and matched optical loss
+
+Use the E301/E302 support code, compiled native ray library and the same
+FastGS runtime. E305 adds directional native range derivatives to the
+reference renderer. It checks derivatives by two-sided finite
+differences through the original ordered native renderer before fitting.
+The direction and opacity derivatives retain the full scene context.
+The sparse robust range solve can be run with and without the E304
+optical term.
+
+```bash
+e301=$root/FAST-LIVO2/runs/E301
+e298=$root/FAST-LIVO2/runs/E298
+e304=$root/FAST-LIVO2/runs/E304
+e305=$root/FAST-LIVO2/runs/E305
+e306=$root/FAST-LIVO2/runs/E306
+a=$e301/edit-full
+base=$e298/pilot/free/map.ply
+lib=$e305/ray-jacobian.so
+export PYTHONPATH="$e306/source:$e305/source:$root/FAST-LIVO2/runs/E302/source:$e301/source:$PYTHONPATH"
+g++ -std=c++17 -O3 -fPIC -fopenmp -shared \
+    "$e305/source/render_native_ray_reference.cpp" -o "$lib"
+python "$e306/source/fit_mid360_ray_normal_steps.py" "$e304/edit" "$a/projected.ply" \
+    "$a/merge_support.npz" "$a/merge.json" "$packets" "$e298/verified" "$lib" "$e305/edit-full" \
+    --cameras "$cameras"
+python "$e306/source/fit_mid360_ray_normal_steps.py" "$e304/edit" "$a/projected.ply" \
+    "$a/merge_support.npz" "$a/merge.json" "$packets" "$e298/verified" "$lib" "$e306/edit-full" \
+    --e305 "$e305/edit-full" --cameras "$cameras"
+for stage in "$e305" "$e306"; do
+    python "$e306/source/score_mid360_ray_window.py" "$cameras" "$packets" "$e298/verified" \
+        "$base" "$lib" "$e298/pilot" "$e293/regions.npz" "$stage/assessment-full" \
+        --manifest "$stage/edit-full/manifest.json" --merge-support "$a/merge_support.npz"
+done
+```
+
+Use fold A to build the sparse directional derivatives, fold B to
+compare predictions to exact native replays, and the original 166 frames
+for frozen holdout evaluation. Both stages preserve the selected pairs,
+centers' allowed movement ranges and total physical displacement from
+E304. E306 also uses the E304 optical-risk value as its ceiling. It
+searches the Lagrange multiplier and saves the best feasible iterate,
+including a pre-existing feasible solution from E304. This ceiling
+is a matched diagnostic on the diagonal optical proxy. Evaluate
+actual rendered differences separately.

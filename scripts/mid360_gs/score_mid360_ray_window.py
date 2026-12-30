@@ -56,7 +56,12 @@ def error_table(truth, predictions, coverages, regions, frames, draw):
                       ("moment", "center_align"), ("projected", "center_align"),
                       ("input", "adaptive"), ("moment", "adaptive"), ("center", "adaptive"),
                       ("even", "adaptive"), ("geometry", "adaptive"),
-                      ("shuffle304", "adaptive"), ("shuffle305", "adaptive"))
+                      ("shuffle304", "adaptive"), ("shuffle305", "adaptive"),
+                      ("moment", "ray_adaptive"), ("adaptive", "ray_adaptive"),
+                      ("shuffle304", "ray_adaptive"), ("shuffle305", "ray_adaptive"),
+                      ("geometry", "ray_geometry"), ("ray_geometry", "ray_adaptive"),
+                      ("moment", "ray_cap"), ("adaptive", "ray_cap"),
+                      ("ray_adaptive", "ray_cap"), ("shuffle304", "ray_cap"), ("shuffle305", "ray_cap"))
         for a, b in comparison:
             if a not in predictions or b not in predictions:
                 continue

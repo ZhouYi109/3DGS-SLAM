@@ -102,6 +102,22 @@ def permute_steps(step, maximum, linear, seed):
     return result
 
 
+def export_center_steps(moment_path, output, prefix, center, displacement, arms, manifest):
+    reference = PlyData.read(moment_path)["vertex"].data
+    times = {}
+    for key, fraction in arms.items():
+        began = perf_counter()
+        records = reference.copy()
+        positions = center + fraction[:, None] * displacement
+        for dim, field in enumerate(("x", "y", "z")):
+            records[field][prefix:] = positions[:, dim]
+        path = output / f"{key}.ply"
+        PlyData([PlyElement.describe(records, "vertex")]).write(path)
+        manifest[key] = str(path)
+        times[key] = perf_counter() - began
+    return times
+
+
 @torch.no_grad()
 def transfer_audit(scene, prefix, displacement, degree, cameras, names, arms):
     background = tensor(np.arange(len(scene["means"])) < prefix)[:, None]
@@ -168,19 +184,9 @@ def run(args):
         permuted = permute_steps(optical_steps, cap * length, linear, seed)
         arms[f"shuffle{seed}"] = np.divide(permuted, length, out=np.zeros_like(length), where=length > 0)
     solve_seconds = perf_counter() - began
-    reference = PlyData.read(args.moment)["vertex"].data
     manifest = dict(input=str(args.reference), moment=str(args.moment), center=str(args.center))
-    export_seconds = {}
-    for key, fraction in arms.items():
-        authored = perf_counter()
-        records = reference.copy()
-        positions = center + fraction[:, None] * displacement.cpu().numpy()
-        for dim, field in enumerate(("x", "y", "z")):
-            records[field][prefix:] = positions[:, dim]
-        path = args.output / f"{key}.ply"
-        PlyData([PlyElement.describe(records, "vertex")]).write(path)
-        manifest[key] = str(path)
-        export_seconds[key] = perf_counter() - authored
+    export_seconds = export_center_steps(args.moment, args.output, prefix, center,
+                                         displacement.cpu().numpy(), arms, manifest)
     build_seconds = perf_counter() - start
     metrics = transfer_audit(scene, prefix, displacement, degree, cameras, audit_views,
                              {**arms, "center": np.ones(len(pairs))})
