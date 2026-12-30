@@ -814,3 +814,49 @@ Each run exports an integer label for every input vertex and a confusion
 matrix. Mean IoU uses the ten classes present in the annotations and
 excludes points without labels. The demo sample's relationship to the
 checkpoints' training sets is unspecified. Report it as a demonstration.
+
+## E318–E319 TUM Desk Gaussian segmentation
+
+Use the E226 FastGS snapshot with its 499/72 split for both methods. Prepare
+the 24 prompt views and registered training depth from [E227](../flashsplat/README.md#e227-tum-desk-semantic-replay).
+The geometry, opacity, and RGB stay frozen. Holdout frames `000144.png` and
+`000184.png` provide the qualitative laptop comparison, with laptop masks
+from E227 as an additional comparison.
+
+Stage upstream [SAGA](https://github.com/Jumpat/SegAnyGAussians/tree/2d4c5d77c857c956d747e4775d3d72c4ec5dfe16),
+[LangSplat](https://github.com/minghanqin/LangSplat/tree/d70edb86df0fcbda19dc0d9739a3e5140a5e65fc),
+and [its SAM fork](https://github.com/minghanqin/segment-anything-langsplat/tree/e5dbe4b5616e24f02f15ce5a439a5edf228b3a75)
+locally, then upload the source archives. LangSplat reads its source from
+`$ROOT/LangSplat/upstream` and the SAM fork from `$ROOT/LangSplat/sam-fork`.
+Provide `FlashSplat/sam_vit_l_complete.pth` and the OpenCLIP ViT-B/16
+`laion2b_s34b_b88k` checkpoint at `LangSplat/weights/clip-vit-b16.bin`.
+Use OpenCLIP 2.24.0 plus ftfy, regex, safetensors, and wcwidth installed
+offline into `LangSplat/deps`.
+
+```bash
+ROOT="$HOME/remotecode-bit"
+ADAPTERS="$ROOT/ObjectUpdate"
+source "$ROOT/FastGS/runtime.sh"
+export PYTHONPATH="$ROOT/InstantGS-repro/src:$ROOT/InfiniSplat-v2/python:$ROOT/GaussianGrouping/python:$ROOT/FlashSplat:$ADAPTERS:$ADAPTERS/tools:$ROOT/slam-deploy/mid360_gs:$PYTHONPATH"
+export TORCH_EXTENSIONS_DIR="$ROOT/InfiniSplat-v2/torch_extensions"
+export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MPLBACKEND=Agg
+python "$ADAPTERS/tum_desk_semantics.py" "$ROOT" saga \
+  "$ROOT/SegAnyGaussians/runs/E318" --steps 2400
+PYTHONPATH="$ROOT/LangSplat/deps:$PYTHONPATH" \
+python "$ADAPTERS/tum_desk_semantics.py" "$ROOT" langsplat \
+  "$ROOT/LangSplat/runs/E319" --steps 3200
+```
+
+E318 reuses the `ob_saga_affinity.py` gsplat port, learning scale-gated 3D
+affinity features and querying a laptop prototype from the 24 prompted
+training images. `labels.npy` stores the selected Gaussian IDs as a binary
+array in source vertex order. E319 uses the upstream SAM crop construction,
+CLIP normalization and autoencoder architecture, with ViT-L SAM, batched
+GPU mask overlap tests, and a gsplat feature fit on frozen geometry.
+Its 61 training images are the union of
+the 24 prompt-view names and 40 uniformly spaced training views. It
+extracts masks automatically and queries the fitted field with `laptop`.
+`gaussian_language.pt` stores the three learned scale levels in source
+vertex order. Both runs record timings, the exact split, and per-view
+foreground area and alpha coverage in `summary.json`. The TUM sequence
+has no instance labels in this setup, so these overlays are qualitative.
