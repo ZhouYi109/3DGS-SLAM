@@ -1,4 +1,4 @@
-"""Benchmark four-view VGGT and DA3 depth heads with the same sparse metric scale fit."""
+"""Benchmark four-view geometry models with the same sparse metric scale fit."""
 
 import argparse
 import json
@@ -12,7 +12,23 @@ import torch
 from compare_tum_depth_completion import frames, save_json
 
 
-def load_depth_predictor(method, checkpoint):
+def load_depth_predictor(method, checkpoint, omega_resolution=416):
+    if method == "vggt-omega":
+        from vggt_omega.models import VGGTOmega
+        from vggt_omega.utils.load_fn import load_and_preprocess_images
+
+        model = VGGTOmega()
+        model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
+        model.eval().to("cuda")
+
+        @torch.inference_mode()
+        def predict(paths):
+            images = load_and_preprocess_images(paths, image_resolution=omega_resolution)
+            depth = model(images.to("cuda"))["depth"][0, 0, ..., 0]
+            return depth.float().cpu().numpy()
+
+        return predict
+
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     if method == "vggt":
         from models.backends import ReconstructionModel
@@ -83,8 +99,9 @@ def main():
     parser.add_argument("data", type=Path)
     parser.add_argument("inputs", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("method", choices=("vggt", "da3"))
+    parser.add_argument("method", choices=("vggt", "vggt-omega", "da3"))
     parser.add_argument("checkpoint", type=Path)
+    parser.add_argument("--omega-resolution", choices=(416, 512), type=int, default=416)
     parser.add_argument("--limit", type=int)
     args = parser.parse_args()
     source = json.loads((args.inputs / "inputs.json").read_text())
@@ -93,7 +110,7 @@ def main():
     training = set(frames(args.data, "train"))
     args.output.mkdir(parents=True, exist_ok=False)
     tick = perf_counter()
-    predictor = load_depth_predictor(args.method, args.checkpoint)
+    predictor = load_depth_predictor(args.method, args.checkpoint, args.omega_resolution)
     torch.cuda.synchronize()
     model_load_s = perf_counter() - tick
     inference_s, fit_write_s = 0., 0.

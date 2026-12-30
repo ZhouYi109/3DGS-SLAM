@@ -439,3 +439,29 @@ done
 ```
 
 Pair RGB measures by frame. For geometry, use the E275 mask and the same common coverage over the E281 native baseline, all E309 renders, and the E310 renders. Report per-map depth coverage alongside the common error. Record shared SPNet inference and seed preparation separately from timed training and scoring.
+
+## E311 · VGGT-Omega metric depth at two prompt densities
+
+Stage [VGGT-Omega upstream](https://github.com/facebookresearch/vggt-omega/tree/48b23c8ce72c9a8fcf987f0d7f43d8e4870759f6) under `VGGT-Omega/upstream` and the local checkpoint under `VGGT-Omega/weights` on Naga. This run uses the original 1B-512 release from the [public mirror](https://huggingface.co/1kaiser/vggt-omega-jax/blob/main/vggt_omega_1b_512.pt), SHA-256 `c02da418b18bb01d0392598d3f6147366bcde1bb70fd08a5e3bf7925b0667934`. Keep it distinct from the authors' later 1B-416 benchmarking checkpoint. Reuse the E277 PyTorch environment and append the Omega source to its Python path.
+
+```bash
+root="$HOME/remotecode-bit"
+data="$root/datasets/tum/E226"
+scripts="$root/slam-deploy/mid360_gs"
+old="$data/results/E275"
+low="$data/results/E280"
+out="$data/results/E311"
+omega="$root/VGGT-Omega"
+source "$root/InstantGS-repro/activate.sh"
+export PYTHONPATH="$omega/upstream:$root/FastGS/python:$root/InfiniSplat-v2/python:$root/FasterGS/python"
+export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=4
+python "$scripts/predict_tum_foundation_depth.py" "$data" "$old/inputs" "$out/omega_1pct" \
+    vggt-omega "$omega/weights/vggt_omega_1b_512.pt" --omega-resolution 512
+python "$scripts/predict_tum_foundation_depth.py" "$data" "$low/inputs" "$out/omega_halfpct" \
+    vggt-omega "$omega/weights/vggt_omega_1b_512.pt" --omega-resolution 512
+python "$scripts/compare_tum_depth_completion.py" audit "$data" "$out/comparison" "$old/inputs" \
+    "omega_1pct=$out/omega_1pct" "omega_halfpct=$out/omega_halfpct" \
+    "vggt=$data/results/E277/vggt" "da3=$data/results/E277/da3" "spnet=$old/spnet"
+```
+
+Use the same target and three context RGB views as E277. The official balanced loader uses the 512 pixel budget. Apply the same median scale fit using the projected Kinect prompts at each density. Both runs exclude the original E275 prompt pixels from scoring. Timing includes model load, preprocessing, inference, scale fitting and depth export, with prompt preparation and scoring timed separately.
