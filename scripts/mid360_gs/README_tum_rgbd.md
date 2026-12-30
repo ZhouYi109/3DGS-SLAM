@@ -416,3 +416,26 @@ python "$scripts/compare_tum_depth_completion.py" audit "$data" "$data/results/E
 ```
 
 All arms use the same frozen 499/72 split and native InstantGS schedule. A uses the measured seed, B uses the fused seed, and both use measured training depth. C and D reuse B's seed and fill the same missing training pixels with SPNet. C uses one mean with weight 0.25. D uses separate measured and predicted means with weights 0.25 and 0.05. Pair RGB metrics by the test image name. Report depth on the intersection of all twelve maps and report independently covered pixels separately. Branch wall time includes training and the first held-out scoring pass. Cached seed construction, SPNet inference, warm-up and subsequent common-depth audits are measured separately.
+
+## E310 · Five InstantGS arms at two measured-depth densities
+
+Reuse E281 repeat for the native 1% RGB-only arm and E309 for the four 1% depth-supervised arms. For 0.5%, stage the E280 half-density training packets with the existing camera and split files. Build the raw point cloud from the first six fields of each of the nine-float packet rows, using `prepare_tum_rgbd.write_seed` with its original 2.5 cm voxel size. Keep the original 72 test images and Kinect depths. Run SPNet on all 499 of the half-density training frames. Use every sixth prediction to build the fused seed with `prepare_tum_surface_seed.py` and the whole cache for depth supervision. Use that same seed builder without the predictions to produce the measured initialization for the supervised arm.
+
+Point the runner at the prepared data, seed and prediction directories. The native arm uses the upstream InstantGS RGB trainer and the raw measured point cloud, with default shape initialization.
+
+```bash
+root="$HOME/remotecode-bit"
+scripts="$root/slam-deploy/mid360_gs"
+out="$root/datasets/tum/E226/results"
+prep="$out/E310-input"
+export TUM_INSTANT_DATA="$prep/data"
+export TUM_INSTANT_MEASURED_SEED="$prep/measured-seed"
+export TUM_INSTANT_FUSED_SEED="$prep/fused-seed"
+export TUM_INSTANT_EVAL_INPUTS="$out/E275/inputs"
+for id in E310 E310-repeat-2 E310-repeat-3; do
+    bash "$scripts/run_tum_instant_joint_depth.sh" "$root/InstantGS-repro/depth-training-e283" \
+        "$out/$id" "$prep/spnet" --five-way
+done
+```
+
+Pair RGB measures by frame. For geometry, use the E275 mask and the same common coverage over the E281 native baseline, all E309 renders, and the E310 renders. Report per-map depth coverage alongside the common error. Record shared SPNet inference and seed preparation separately from timed training and scoring.

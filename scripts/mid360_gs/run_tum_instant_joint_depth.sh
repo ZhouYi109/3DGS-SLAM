@@ -2,22 +2,27 @@
 set -eo pipefail
 
 root=$HOME/remotecode-bit
-data=$root/datasets/tum/E226
+data=${TUM_INSTANT_DATA:-$root/datasets/tum/E226}
+eval_inputs=${TUM_INSTANT_EVAL_INPUTS:-$data/results/E275/inputs}
 scripts=${TUM_INSTANT_SCRIPTS:-$root/slam-deploy/mid360_gs}
 instant=$root/InstantGS-repro
 stage=$1
 out=$2
 completion_or_mode=$3
 comparison=${4:-}
-fused_seed=$data/results/E281/repeat/surface/seed
+fused_seed=${TUM_INSTANT_FUSED_SEED:-$data/results/E281/repeat/surface/seed}
 variants=(rgb observed full)
 if [[ $completion_or_mode == --compare-seeds ]]; then
     variants=(fused_observed measured_observed)
     archived=$data/results/E283/repeat/observed/point_cloud/iteration_1000/point_cloud.ply
     test -s "$archived"
-elif [[ $comparison == --four-way ]]; then
+elif [[ $comparison == --four-way || $comparison == --five-way ]]; then
     variants=(measured_observed observed full weak_completion)
-    measured_seed=$data/results/E284/measured-seed
+    if [[ $comparison == --five-way ]]; then
+        variants=(raw "${variants[@]}")
+        test -s "$data/sparse/0/points3D.ply"
+    fi
+    measured_seed=${TUM_INSTANT_MEASURED_SEED:-$data/results/E284/measured-seed}
     test -s "$measured_seed/surface.npz"
     test -s "$completion_or_mode/summary.json"
 fi
@@ -44,6 +49,14 @@ train_variant() (
     if [[ $variant == measured_observed ]]; then
         seed=${measured_seed:-$out/measured-seed}
     fi
+    entry=$scripts/train_instant_surface.py
+    init_args=(--surface-init "$seed/surface.npz" --surface-report "$target/initial-shapes.json")
+    if [[ $variant == raw ]]; then
+        stage=$instant/src
+        seed=$data
+        entry=$stage/train.py
+        init_args=()
+    fi
     source "$instant/activate.sh"
     cd "$stage"
     export PYTHONPATH="$stage:$root/InfiniSplat-v2/python:$root/FastGS/python:$root/FasterGS/python"
@@ -53,10 +66,9 @@ train_variant() (
     export CC="$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-gcc"
     export CXX="$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-g++"
     lib=$CONDA_PREFIX/x86_64-conda-linux-gnu/sysroot/lib64
-    entry=train_instant_surface.py
     depth_args=()
-    if [[ $variant != rgb ]]; then
-        entry=train_instant_depth.py
+    if [[ $variant != rgb && $variant != raw ]]; then
+        entry=$scripts/train_instant_depth.py
         depth_args=(--training-depth "$data" --depth-report "$target/depth-training.json")
     fi
     if [[ $variant == full || $variant == weak_completion ]]; then
@@ -70,8 +82,7 @@ train_variant() (
         printf '%s\n' 'step,event,before,clones,split_children,replaced_parents,structure_pruned,optimizer_pruned,opacity_scale_pruned,removed,after' > "$INSTANTGS_DENSITY_TRACE"
     fi
     { time "$lib/ld-linux-x86-64.so.2" --library-path "$lib:$LD_LIBRARY_PATH" \
-        "$CONDA_PREFIX/bin/python" -u "$scripts/$entry" "${depth_args[@]}" \
-        --surface-init "$seed/surface.npz" --surface-report "$target/initial-shapes.json" \
+        "$CONDA_PREFIX/bin/python" -u "$entry" "${depth_args[@]}" "${init_args[@]}" \
         -s "$seed" -m "$target" --eval --quiet > "$target/train.log" 2>&1; } 2> "$target/train.seconds"
 )
 
@@ -109,4 +120,4 @@ export PYTHONPATH="$instant/src:$root/InfiniSplat-v2/python:$PYTHONPATH"
 export TORCH_EXTENSIONS_DIR="$root/InfiniSplat-v2/torch_extensions"
 python "$scripts/audit_tum_depth.py" "$data" "$out/depth" --export-depth "${models[@]}"
 python "$scripts/compare_tum_depth_completion.py" audit "$data" "$out/fixed-mask" \
-    "$data/results/E275/inputs" "${audit[@]}"
+    "$eval_inputs" "${audit[@]}"
