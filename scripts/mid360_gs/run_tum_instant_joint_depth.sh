@@ -3,17 +3,23 @@ set -eo pipefail
 
 root=$HOME/remotecode-bit
 data=$root/datasets/tum/E226
-scripts=$root/slam-deploy/mid360_gs
+scripts=${TUM_INSTANT_SCRIPTS:-$root/slam-deploy/mid360_gs}
 instant=$root/InstantGS-repro
 stage=$1
 out=$2
 completion_or_mode=$3
+comparison=${4:-}
 fused_seed=$data/results/E281/repeat/surface/seed
 variants=(rgb observed full)
 if [[ $completion_or_mode == --compare-seeds ]]; then
     variants=(fused_observed measured_observed)
     archived=$data/results/E283/repeat/observed/point_cloud/iteration_1000/point_cloud.ply
     test -s "$archived"
+elif [[ $comparison == --four-way ]]; then
+    variants=(measured_observed observed full weak_completion)
+    measured_seed=$data/results/E284/measured-seed
+    test -s "$measured_seed/surface.npz"
+    test -s "$completion_or_mode/summary.json"
 fi
 TIMEFORMAT='%R'
 export PYTHONUNBUFFERED=1
@@ -36,7 +42,7 @@ train_variant() (
     target=$out/$variant
     seed=$fused_seed
     if [[ $variant == measured_observed ]]; then
-        seed=$out/measured-seed
+        seed=${measured_seed:-$out/measured-seed}
     fi
     source "$instant/activate.sh"
     cd "$stage"
@@ -53,8 +59,11 @@ train_variant() (
         entry=train_instant_depth.py
         depth_args=(--training-depth "$data" --depth-report "$target/depth-training.json")
     fi
-    if [[ $variant == full ]]; then
+    if [[ $variant == full || $variant == weak_completion ]]; then
         depth_args+=(--completion "$completion_or_mode")
+    fi
+    if [[ $variant == weak_completion ]]; then
+        depth_args+=(--completion-weight 0.05)
     fi
     if [[ ${INSTANTGS_TRACE_DENSITY:-0} == 1 ]]; then
         export INSTANTGS_DENSITY_TRACE="$target/density.csv"

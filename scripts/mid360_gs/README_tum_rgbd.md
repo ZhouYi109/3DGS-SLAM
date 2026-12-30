@@ -391,3 +391,28 @@ python "$script/audit_tum_supported_depth_holes.py" "$data" "$old" "$context" "$
 ```
 
 The audit first selects connected regions of at least 64 pixels whose target pixels are at least 5 pixels from a sparse prompt. A target Kinect point must project into at least one context camera with two measured points within 8 pixels and 3 cm of its projected depth. An observed nearer surface in the 3×3 projection neighborhood invalidates the correspondence. Kinect depth is used for the audit only. For valid correspondences, compare the target prediction with the context prediction transformed back to the target camera's optical-axis depth. Evaluate cross-view errors on pairs that both methods predict. Repeat the audit with 3- and 8-pixel hole thresholds and with support from two context views. The paired intervals resample blocks of six consecutive target frames.
+
+## E309 · Four-way TUM InstantGS depth supervision
+
+Use the E283 CUDA build, E284 measured surface seed, E281 repeat fused surface seed, and E282-final SPNet predictions. Stage the updated runner and the depth entry point that accepts `--completion-weight` with the existing TUM helpers. An alternate helper directory can be selected with `TUM_INSTANT_SCRIPTS`. Use fresh result directories.
+
+```bash
+root="$HOME/remotecode-bit"
+scripts="$root/slam-deploy/mid360_gs"
+data="$root/datasets/tum/E226"
+stage="$root/InstantGS-repro/depth-training-e283"
+audit=()
+for id in E309 E309-repeat-2 E309-repeat-3; do
+    bash "$scripts/run_tum_instant_joint_depth.sh" "$stage" \
+        "$data/results/$id" "$data/results/E282-final/spnet" --four-way
+    for arm in measured_observed observed full weak_completion; do
+        audit+=("${id}_${arm}=$data/results/$id/depth/depth/$arm")
+    done
+done
+source "$root/FastGS/runtime.sh"
+export PYTHONPATH="$root/InstantGS-repro/src:$root/InfiniSplat-v2/python:$PYTHONPATH"
+python "$scripts/compare_tum_depth_completion.py" audit "$data" "$data/results/E309/common-12" \
+    "$data/results/E275/inputs" "${audit[@]}"
+```
+
+All arms use the same frozen 499/72 split and native InstantGS schedule. A uses the measured seed, B uses the fused seed, and both use measured training depth. C and D reuse B's seed and fill the same missing training pixels with SPNet. C uses one mean with weight 0.25. D uses separate measured and predicted means with weights 0.25 and 0.05. Pair RGB metrics by the test image name. Report depth on the intersection of all twelve maps and report independently covered pixels separately. Branch wall time includes training and the first held-out scoring pass. Cached seed construction, SPNet inference, warm-up and subsequent common-depth audits are measured separately.
