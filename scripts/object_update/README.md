@@ -741,3 +741,37 @@ score time is separately available for the method being evaluated.
 
 On Windows after syncing the completed runs, build the figures with
 `python scripts/object_update/plot_ob_baselines.py ../remotecode-bit ../remotecode-bit/ObjectUpdate/runs/E270 --font C:/Windows/Fonts/msyh.ttc`.
+
+## E314–E315 · Surface evidence and semantic holdout
+
+Use the FlashSplat runtime on the existing Naga container. Set `ROOT` to the
+remote project parent and `ADAPTERS` to the directory containing these two
+scripts. Run each adapter in a fresh process:
+
+```bash
+source "$ROOT/FlashSplat/runtime.sh"
+export PYTHONPATH="$ROOT/FastGS/upstream:$ROOT/ObjectUpdate/runs/E259:$ROOT/ObjectUpdate/runs/E260:$ROOT/COB-GS:${PYTHONPATH:-}"
+export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MPLBACKEND=Agg
+python "$ADAPTERS/ob_surface_evidence.py" "$ROOT" "$ROOT/ObjectUpdate/runs/E314"
+python "$ADAPTERS/ob_semantic_holdout.py" "$ROOT" "$ROOT/ObjectUpdate/runs/E315"
+```
+
+E314 freezes the E259 map and the RGB-D ICP transform, then matches the
+number of relocated sugar-box Gaussians to E260's FlashSplat assignment.
+For each of seven points sampling a Gaussian, the semantic score uses
+signed distance to the SAM 2.1 silhouette. The geometric score checks
+measured Kinect surfaces and free space before and after the proposed
+move. Occlusion and unavailable depth give zero geometric evidence.
+The three new arms rank by semantics, geometry, or their average. The
+12 source and five revisit fit views are separate from the eight holdouts
+per visit. `summary.json` includes paired background-ray flips, separate
+from the per-arm comparison to the pre-move map. All four arms share
+one base map and the combined ranking timing.
+
+E315 reuses the 12-frame checkpoints E262-b and E269-f without retraining.
+It checks each map's pose convention against the training extrinsics and
+renders eight source holdouts with gsplat. SGS-SLAM's instance IDs are
+rasterized as one-hot votes. SemGauss-SLAM's rendered features are decoded
+with the Replica head from its checkpoint. Its category labels have no
+direct correspondence to the instance ground truth, so instance IoU is
+only scored for SGS-SLAM.
