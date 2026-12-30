@@ -490,3 +490,26 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=4
 ```
 
 Score the native metric depth from the model on the 72 target views. The comparison uses the same 15,363,358 Kinect evaluation pixels as E287. The prediction timer covers model load, prediction and export. Scoring runs after that timer stops.
+
+## E313 · Depth Pro 2-L metric depth
+
+Stage the [pinned Apple source](https://github.com/apple-aiml-research/ml-depth-pro-2/tree/aa389cbb0b74341664ed663a0966c859905cd6c0) under `DepthPro2/upstream` and copy `predict_tum_depth_pro_2.py` to `DepthPro2`. Download the [Depth Pro 2-L config and checkpoint](https://huggingface.co/apple/DepthPro2-L/tree/849dc5461267e0bc006ec63ab46920ea1ed98702) locally. Place them in `DepthPro2/weights` as `config.json` and `depthpro2-l.safetensors`. The checkpoint SHA-256 is `d799d8a91f2e8dc91715f9b33a405a1ff0727212041d206ebbb04e6c1424ff9f`. The existing Naga PyTorch runtime provides the tensor and image dependencies. Install the local PyAV 16.0.1 Linux wheel with `pip install --no-deps --no-index --target "$HOME/remotecode-bit/DepthPro2/python" /path/to/wheel`.
+
+```bash
+root="$HOME/remotecode-bit"
+data="$root/datasets/tum/E226"
+res="$data/results"
+run="$root/DepthPro2"
+out="$res/E313"
+py="$root/InstantGS-repro/env/bin/python"
+mkdir -p "$out"
+export PYTHONPATH="$run/upstream/src:$run/python:$root/MapAnything/python:$root/InfiniSplat-v2/python:$root/FastGS/python:$root/FasterGS/python:$root/Faster-GS/python:$root/SGS-SLAM/python:$root/slam-deploy/mid360_gs"
+export HF_HUB_OFFLINE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=4
+"$py" "$run/predict_tum_depth_pro_2.py" "$data" "$res/E275/inputs" \
+    "$run/weights" "$out/depth-pro-2-l"
+"$py" "$res/E312/compare_tum_depth_completion.py" audit "$data" "$out/comparison" "$res/E275/inputs" \
+    "depth_pro_2_l=$out/depth-pro-2-l" "mapanything_no_depth=$res/E312/no-depth" \
+    "mapanything_all_views=$res/E287/all-views" "spnet=$res/E275/spnet" "omega=$res/E311/omega_1pct"
+```
+
+Use the 72 registered 640×480 target RGB images independently with the benchmark focal length of 525 px and BF16 autocast. The model returns optical-axis depth in meters from the focal length. Score that depth on the fixed E275 region. For the summary table, compute prediction time as the recorded wall time minus the recorded model-load time for each run. This covers preprocessing, inference, any scale fit or registration, and output export. Sparse prompt generation and depth scoring occur separately.
