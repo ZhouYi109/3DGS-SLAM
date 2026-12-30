@@ -248,3 +248,21 @@ python edge_refit_trial.py E208
 Reconsider the E207 parent edits that had two-sided support and exceeded the edge-ray loss tolerance. Back-project their candidate-specific training rays into the map frame and voxel-deduplicate the observations. Form disjoint nearby pairs only where both donors have a locally planar neighbourhood and their estimated tangent planes agree. For each pair, flatten the higher-weight donor's ellipsoid onto the supported tangent plane and transfer the combined opacity, colour coefficients, and semantic attributes. The two previously accepted edits enter the same replay alongside the new proposals.
 
 Recompute actual projected support for every replacement. Apply the same multi-view coverage rule, 0.005 near/far mass tolerance, RGB/depth fit, and silhouette checks as E207. The 166 test images and the E204 depth probes are scored after the replacement set has been fixed. `summary.json` gives original group IDs, donor IDs, dispositions, and measured stage durations. `window_edges.ply` contains the complete map. The proposal duration includes rebuilding the original candidates' projected footprints from the existing scans.
+
+## E307 · Surface evidence from disjoint training windows
+
+Stage the tracked scripts in SurfacePost, including the updated `surface.py`. Reuse E087 projected source rays, E136 projected training hits, and the E057 split. The geometry audit also uses archived E086 depth, E178/E179 test renders and maps, and the MID360 deskewed scans used by `plane_audit.py`.
+
+```bash
+base="$HOME/remotecode-bit"
+project="$base/InfiniSplat-v2"
+source "$base/InstantGS-repro/activate.sh"
+export PYTHONPATH="$base/SurfacePost:$project:$project/python:$project/upstream/InfiniSplat_v2/src:$project/da3/src:$base/InstantGS-repro/src"
+export TORCH_EXTENSIONS_DIR="$project/torch_extensions" TORCH_CUDA_ARCH_LIST=8.9
+export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
+cd "$base/SurfacePost"
+python adaptive_surface_cells.py E307-warm
+python audit_adaptive_cells.py E307-warm
+```
+
+Use a fresh run ID. The adaptive arm builds a new map from visible source samples. It subdivides cells until cross-window support passes, the measured image footprint sets the finest meaningful resolution, or the minimum cell size is reached. The report distinguishes confirmed, contradicted, and unresolved cells. The matched arm uses the previous quantizer at the count selected by the adaptive arm. Both maps receive the same 1,100 RGB refinement steps and are rendered as single maps. Report construction plus refinement, test elapsed time, and preparation separately. Shared audit data are used after both maps are fixed. Report six-way common depth errors together with each map's own coverage and world-space plane probe coverage.

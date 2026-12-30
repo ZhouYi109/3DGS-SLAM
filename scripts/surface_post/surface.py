@@ -34,7 +34,7 @@ def eigen(cov):
     return torch.from_numpy(val).to(cov),torch.from_numpy(vec).to(cov)
 
 
-def observations(data,stride=4):
+def observations(data,stride=4,with_pixels=False):
     p = data['pred']
     view,k = data['views'],data['k']
     b,h,w,_ = p.shape
@@ -80,7 +80,10 @@ def observations(data,stride=4):
     weight = (.2+support)/(1+conflicts*2)
     take = (good & ((conflicts<=1)|(support>1.6)) & (dot(n,n)>.9)).flatten()
     # Retain only model colours here. Original RGB is optional for a separate relaxation.
-    return x[take],n[take],p[a,v,u,:3].float()[take].clamp(0,1),weight[take],z[take]
+    points = x[take],n[take],p[a,v,u,:3].float()[take].clamp(0,1),weight[take],z[take]
+    if with_pixels:
+        return *points, (a[take], v[take], u[take])
+    return points
 
 
 def charts(x,n,w,block=.54,spectral=False):
