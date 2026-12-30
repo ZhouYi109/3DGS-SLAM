@@ -775,3 +775,42 @@ rasterized as one-hot votes. SemGauss-SLAM's rendered features are decoded
 with the Replica head from its checkpoint. Its category labels have no
 direct correspondence to the instance ground truth, so instance IoU is
 only scored for SGS-SLAM.
+
+## E316–E317 · Static segmentation
+
+E316 runs on Naga using the official Ramen data and the E045 Gaussian
+Grouping checkpoint fitted on the official 131-view split. Reuse the
+Gaussian Grouping render produced by its upstream `render.py`, with
+all four separate test views. The authors' 30,000-step distribution
+has `eval=False` in its saved configuration, so its render is only a
+sanity check and is excluded from the held-out comparison. For FlashSplat:
+
+```bash
+source "$ROOT/FlashSplat/runtime.sh"
+python "$ADAPTERS/ob_flash_static.py" "$ROOT/GaussianGrouping/data/ramen" \
+  "$ROOT/GaussianGrouping/runs/E045/point_cloud/iteration_7000/point_cloud.ply" \
+  "$ROOT/StaticSemantic/runs/E316/flash-heldout-hard"
+```
+
+The native FlashSplat vote rasterizer and solver produce one label per
+Gaussian. For display, rasterize per-label opacity as separate channels
+and select the strongest class per pixel. Use the same frozen model and
+camera parameters for RGB and coverage checks. Gray in the label image
+indicates unresolved assignment; consult the RGB and alpha independently
+for geometry coverage.
+
+E317 runs the official PointTransformerV3 package with PyTorch 2.10 CPU,
+input `pointcept/demo/sample1.npz`, and the released `ptv3_scannet` and
+`sonata` weights. The Sonata run needs its official ScanNet-20 linear
+probe in the local Hugging Face cache. Point coordinates, color and
+normals enter both models. Use:
+
+```bash
+python "$ADAPTERS/ob_point_semantic.py" sample1.npz ptv3_scannet ptv3.pth runs/E317/ptv3
+python "$ADAPTERS/ob_point_semantic.py" sample1.npz sonata sonata.pth runs/E317/sonata
+```
+
+Each run exports an integer label for every input vertex and a confusion
+matrix. Mean IoU uses the ten classes present in the annotations and
+excludes points without labels. The demo sample's relationship to the
+checkpoints' training sets is unspecified. Report it as a demonstration.
