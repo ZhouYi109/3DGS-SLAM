@@ -206,7 +206,7 @@ def predictors(method, weights, spnet_source, dinov2_source, input_info, data, c
     def predict(depth, row):
         target = view(row["frame"])
         views = [target, *(view(name) for name in row["sources"][:3])]
-        prompts = (depth,)
+        prompts = () if depth is None else (depth,)
         if context_inputs is not None:
             context_depths = np.load(context_inputs / f"{row['frame']}.npy")
             if context_depths.shape != (3, *depth.shape):
@@ -221,7 +221,7 @@ def predictors(method, weights, spnet_source, dinov2_source, input_info, data, c
             if not np.array_equal(observed, prompt):
                 raise ValueError("MapAnything preprocessing changed the sparse prompts")
         predictions = model.infer(inputs, apply_mask=False)
-        if context_inputs is None:
+        if context_inputs is None and depth is not None:
             return predictions[0]["depth_z"][0, 5:-5, 2:-2, 0].float().cpu().numpy()
         if len(predictions) != len(views):
             raise ValueError("Expected one depth prediction per view")
@@ -239,28 +239,36 @@ def predict(args):
                      args.context_inputs)
     load_s = perf_counter() - start
     args.output.mkdir(parents=True, exist_ok=False)
-    if args.context_inputs is not None:
+    without_depth = args.method == "mapanything-no-depth"
+    export_context = args.context_inputs is not None or without_depth
+    if export_context:
         (args.output / "context").mkdir()
     times = []
     for index, row in enumerate(rows, 1):
         frame = row["frame"]
-        depth = np.load(args.inputs / f"{frame}.npy")
+        if without_depth:
+            depth = None
+            with Image.open(args.data / "images" / frame) as image:
+                shape = (image.height, image.width)
+        else:
+            depth = np.load(args.inputs / f"{frame}.npy")
+            shape = depth.shape
         started = perf_counter()
         prediction = run(depth, row)
         times.append(perf_counter() - started)
-        if args.context_inputs is not None:
-            if prediction.shape != (4, *depth.shape):
+        if export_context:
+            if prediction.shape != (4, *shape):
                 raise ValueError(f"Expected four depth maps for {frame}")
             np.save(args.output / "context" / f"{frame}.npy", prediction[1:])
             prediction = prediction[0]
-        if prediction.shape != depth.shape:
+        if prediction.shape != shape:
             raise ValueError(f"Unexpected prediction shape for {frame}")
         np.save(args.output / f"{frame}.npy", prediction.astype(np.float32, copy=False))
         if index % 12 == 0 or index == len(rows):
             print(f"{args.method} {index}/{len(rows)}", flush=True)
     save_json(args.output / "timing.json", dict(
         frames=len(rows), model_load_s=load_s, inference_s=sum(times), wall_s=perf_counter() - start,
-        output_depth_maps=len(rows) * (4 if args.context_inputs is not None else 1),
+        output_depth_maps=len(rows) * (4 if export_context else 1),
         per_query_s=times,
     ))
 
@@ -328,7 +336,7 @@ def main():
         if command != "prepare":
             sub.add_argument("inputs", type=Path)
         if command == "predict":
-            sub.add_argument("method", choices=("projection", "spnet", "mapanything"))
+            sub.add_argument("method", choices=("projection", "spnet", "mapanything", "mapanything-no-depth"))
             sub.add_argument("--weights", type=Path)
             sub.add_argument("--spnet-source", type=Path)
             sub.add_argument("--dinov2-source", type=Path)
@@ -342,8 +350,8 @@ def main():
     elif args.command == "prepare-context":
         prepare_context(args.data, args.inputs, args.output)
     elif args.command == "predict":
-        if args.context_inputs is not None and args.method == "projection":
-            parser.error("--context-inputs requires MapAnything or SPNet")
+        if args.context_inputs is not None and args.method not in ("mapanything", "spnet"):
+            parser.error("--context-inputs requires mapanything or spnet with sparse depth")
         predict(args)
     else:
         audit(args.data, args.inputs, args.runs, args.output)

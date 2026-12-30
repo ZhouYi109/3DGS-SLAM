@@ -465,3 +465,28 @@ python "$scripts/compare_tum_depth_completion.py" audit "$data" "$out/comparison
 ```
 
 Use the same target and three context RGB views as E277. The official balanced loader uses the 512 pixel budget. Apply the same median scale fit using the projected Kinect prompts at each density. Both runs exclude the original E275 prompt pixels from scoring. Timing includes model load, preprocessing, inference, scale fitting and depth export, with prompt preparation and scoring timed separately.
+
+## E312 · MapAnything without depth prompts
+
+Reuse the E287 model, DINOv2 checkout, four RGB views, known metric poses and camera intrinsics. Transfer the updated comparison script to the run directory on Naga. The new arm omits `depth_z` from all four input views and exports the same four predictions as the all-view depth arm. The E275 inputs directory supplies view metadata during inference and the frozen mask during scoring.
+
+```bash
+root="$HOME/remotecode-bit"
+data="$root/datasets/tum/E226"
+map="$root/MapAnything"
+old="$data/results/E275"
+baseline="$data/results/E287"
+out="$data/results/E312"
+script="$out/compare_tum_depth_completion.py"
+py="$root/InstantGS-repro/env/bin/python"
+export HF_HUB_OFFLINE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export PYTHONPATH="$map/upstream:$map/python:$root/InfiniSplat-v2/python:$root/FastGS/python:$root/Faster-GS/python:$root/SGS-SLAM/python"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=4
+"$py" "$script" predict "$data" "$out/no-depth" "$old/inputs" mapanything-no-depth \
+    --weights "$map/weights" --dinov2-source "$map/dinov2"
+"$py" "$script" audit "$data" "$out/comparison" "$old/inputs" \
+    "no_depth=$out/no-depth" "query_only=$baseline/query-only" \
+    "all_views=$baseline/all-views" "spnet=$old/spnet"
+```
+
+Score the native metric depth from the model on the 72 target views. The comparison uses the same 15,363,358 Kinect evaluation pixels as E287. The prediction timer covers model load, prediction and export. Scoring runs after that timer stops.
