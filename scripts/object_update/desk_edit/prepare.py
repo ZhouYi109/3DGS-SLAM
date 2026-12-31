@@ -28,17 +28,43 @@ CHECK = {
 def read_cloud(path):
     opener = gzip.open if path.suffix == ".gz" else open
     with opener(path, "rb") as stream:
-        header = []
+        if stream.readline().strip() != b"ply" or stream.readline().strip() != b"format binary_little_endian 1.0":
+            raise ValueError("Expected a binary little-endian Gaussian PLY")
+        sections = {}
         for line in stream:
-            header.append(line)
-            if line.strip() == b"end_header":
+            tokens = line.decode("ascii").split()
+            if tokens[0] == "end_header":
                 break
-        if header[1].strip() != b"format binary_little_endian 1.0":
-            raise ValueError("Expected a binary little-endian FastGS PLY")
-        count, = [int(line.split()[2]) for line in header if line.startswith(b"element vertex ")]
-        properties = [line.split()[2].decode() for line in header if line.startswith(b"property float ")]
-        packed = np.frombuffer(stream.read(), dtype="<f4").reshape(count, len(properties))
-    return header, properties, packed
+            if tokens[0] == "element":
+                fields = []
+                sections[tokens[1]] = (int(tokens[2]), fields)
+            elif tokens[0] == "property":
+                fields.append((tokens[2], {"float": "<f4", "char": "i1"}[tokens[1]]))
+        else:
+            raise ValueError("PLY header is missing end_header")
+        if list(sections) not in (["vertex"], ["vertex", "f_rest_exponent"]):
+            raise ValueError("Expected Gaussian vertices and optional InstantGS SH exponents")
+        count, fields = sections["vertex"]
+        layout = np.dtype(fields)
+        vertices = np.frombuffer(stream.read(count * layout.itemsize), dtype=layout, count=count)
+        properties = list(layout.names)
+        packed = np.column_stack([vertices[name] for name in properties])
+        if "f_rest_exponent" in sections:
+            blocks, exponent_fields = sections["f_rest_exponent"]
+            sh_fields = [(name, "i1") for name in properties if layout[name] == "i1"]
+            if blocks != (count + 31) // 32 or not sh_fields or sh_fields != exponent_fields:
+                raise ValueError("Unexpected InstantGS exponent layout")
+            exponents = np.frombuffer(stream.read(), dtype="i1").reshape(blocks, len(sh_fields))
+            columns = [properties.index(name) for name, _ in sh_fields]
+            # The official loader decodes each coefficient as int8 * 2**exponent,
+            # with one exponent per column for every 32 consecutive vertices.
+            packed[:, columns] = np.ldexp(packed[:, columns], exponents[np.arange(count) // 32])
+        elif stream.read(1):
+            raise ValueError("Unexpected trailing data in Gaussian PLY")
+    header = [b"ply\n", b"format binary_little_endian 1.0\n", f"element vertex {count}\n".encode()]
+    header.extend(f"property float {name}\n".encode() for name in properties)
+    header.append(b"end_header\n")
+    return header, properties, packed.astype("<f4", copy=False)
 
 
 def write_cloud(path, header, packed):
@@ -77,11 +103,11 @@ def review_thumbnail(image_path, output, polygon, projection, source, accepted):
     panel.save(output)
 
 
-def main(source, labels, poses, e318, review_images, output):
+def main(source, labels, poses, segmentation, review_images, output, backend):
     header, properties, cloud = read_cloud(source)
     membership = np.load(labels)
     if membership.shape != (len(cloud),) or not np.isin(membership, [0, 1]).all():
-        raise ValueError("E318 membership must be binary and aligned to PLY rows")
+        raise ValueError("SAGA membership must be binary and aligned to PLY rows")
     original = membership.astype(bool)
     if properties[:3] != ["x", "y", "z"]:
         raise ValueError("Unexpected Gaussian coordinate order")
@@ -107,7 +133,7 @@ def main(source, labels, poses, e318, review_images, output):
     object_cloud = cloud[accepted]
     pivot = np.median(object_cloud[:, :3], axis=0)
     object_cloud[:, :3] -= pivot
-    # All rejected E318 labels remain in the background at their original positions.
+    # All rejected SAGA labels remain in the background at their original positions.
     write_cloud(output / "background.ply.gz", header, cloud[~accepted])
     write_cloud(output / "laptop.ply.gz", header, object_cloud)
     np.save(output / "mobile_ids.npy", np.flatnonzero(accepted))
@@ -118,12 +144,12 @@ def main(source, labels, poses, e318, review_images, output):
         report[frame] = dict(use="selection" if frame in INSPECTION else "review",
                              original_outside=int((outside & original).sum()),
                              accepted_outside=int((outside & accepted).sum()))
-        image = (e318 / f"{frame}-capture.png" if frame in INSPECTION
+        image = (segmentation / f"{frame}-capture.png" if frame in INSPECTION
                  else review_images / f"{frame}.png")
         review_thumbnail(image, output / f"{frame}-check.png", polygon, projection,
                          original, accepted)
 
-    info = dict(source=int(len(cloud)), saga=int(original.sum()), laptop=int(accepted.sum()),
+    info = dict(backend=backend, source=int(len(cloud)), saga=int(original.sum()), laptop=int(accepted.sum()),
                 background=int((~accepted).sum()), pivot=pivot.tolist(), views=views,
                 vertical_fov=float(np.degrees(2 * np.arctan(size[1] / (2 * intrinsics[1])))),
                 review=report)
@@ -133,6 +159,7 @@ def main(source, labels, poses, e318, review_images, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for argument in ("source", "labels", "poses", "e318", "review_images", "output"):
+    for argument in ("source", "labels", "poses", "segmentation", "review_images", "output"):
         parser.add_argument(argument, type=Path)
+    parser.add_argument("--backend", choices=("FastGS", "InstantGS"), default="FastGS")
     main(**vars(parser.parse_args()))

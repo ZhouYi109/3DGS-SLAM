@@ -55,7 +55,7 @@ def emit_output(folder, frame, rgb, capture, foreground):
         Image.fromarray(pixels).save(folder / f"{key}-{suffix}.png")
 
 
-def main(projects, method, output, steps):
+def main(projects, method, output, steps, ply=None):
     start = perf_counter()
     torch.manual_seed(318)
     data = projects / "datasets/tum/E226"
@@ -63,7 +63,8 @@ def main(projects, method, output, steps):
     test = (data / "test.txt").read_text().splitlines()
     if len(train) != 499 or len(test) != 72 or set(train) & set(test) or not set(DISPLAY) <= set(test):
         raise ValueError("Expected the original E226 train and test split")
-    ply = projects / "FastGS/runs/E226/point_cloud/iteration_30000/point_cloud.ply"
+    if ply is None:
+        ply = projects / "FastGS/runs/E226/point_cloud/iteration_30000/point_cloud.ply"
     cloud, degree = load_cloud(ply)
     cloud = {key: value.detach() for key, value in cloud.items()}
     width, height, k, views = models(data)
@@ -92,7 +93,8 @@ def main(projects, method, output, steps):
                                foreground_pixels=int(foreground.sum())))
             if frame in DISPLAY:
                 emit_output(output, frame, rgb, open_rgb(data / "images" / frame), foreground)
-    summary = dict(method=method, pose_source="TUM motion capture", train_frames=names, test_frames=test,
+    summary = dict(method=method, source_ply=str(ply), pose_source="TUM motion capture",
+                   train_frames=names, test_frames=test,
                    display_frames=DISPLAY, gaussians=len(cloud["means"]), feature_s=train_seconds,
                    eval_s=elapsed(before), wall_s=elapsed(start), steps=steps, details=details, views=scores)
     (output / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
@@ -106,4 +108,5 @@ if __name__ == "__main__":
     parser.add_argument("method", choices=("saga", "langsplat"))
     parser.add_argument("output", type=Path)
     parser.add_argument("--steps", type=int, default=2000)
+    parser.add_argument("--ply", type=Path, help="Use a different TUM Desk reconstruction in the E226 coordinate frame")
     main(**vars(parser.parse_args()))

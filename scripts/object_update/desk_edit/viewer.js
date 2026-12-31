@@ -8,6 +8,7 @@ const stage = element("viewport");
 const info = JSON.parse(element("scene-data").textContent);
 const origin = new THREE.Vector3().fromArray(info.pivot);
 const formatCount = new Intl.NumberFormat("zh-CN");
+element("map-source").textContent = `SAGA 实例高斯 · ${info.backend ?? "FastGS"} 场景`;
 element("moving-count").textContent = formatCount.format(info.laptop);
 element("fixed-count").textContent = formatCount.format(info.background);
 

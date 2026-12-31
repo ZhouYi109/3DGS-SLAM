@@ -939,3 +939,22 @@ renderer. Open it as a local file in a WebGL 2 browser. The two review views
 were not used to filter membership. They check projected point leakage and
 help distinguish what moves from reconstruction artifacts exposed at the
 source location.
+
+## E323 TUM Desk interactive pose on InstantGS
+
+Use the original E226 split and the existing
+`InstantGS-repro/runs/E226-final/point_cloud/iteration_1000/point_cloud.ply`.
+With the E318 environment and unchanged prompts, train SAGA features for the
+InstantGS vertices before preparing the editor.
+
+```bash
+python "$ADAPTERS/tum_desk_semantics.py" "$ROOT" saga "$RESULT" \
+    --steps 2400 --ply "$INSTANTGS_PLY"
+python prepare.py "$INSTANTGS_PLY" "$RESULT/labels.npy" "$E320/desk_points.npz" \
+    "$RESULT" "$REVIEW_IMAGES" "$PREPARED" --backend InstantGS
+node build.mjs "$PREPARED" "$OUTPUT_HTML"
+```
+
+The editor export expands InstantGS's signed SH bytes with the stored
+per-block exponents to a standard float PLY before splitting the object.
+Use the same selection silhouettes, review views, and controls as E322.
