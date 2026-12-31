@@ -916,3 +916,26 @@ height. Score the same retained points with and without the rest of the room
 as input. Use classes present in the scored ground truth for the mean IoU.
 For PTv3 use the Pointcept demo `sample1.npz`, its raw RGB, normals and
 `segment20` labels with the same `scannet20` head as E320.
+
+## E322 TUM Desk interactive laptop pose
+
+Use the E318 binary labels, the exact E226 FastGS PLY, and the E320 NPZ
+containing the held-out camera matrices. The PLY may be gzip-compressed.
+Supply the E318 color captures for 000144 and 000184 and the original
+000152 and 000192 color captures in a separate review directory.
+
+```bash
+cd scripts/object_update/desk_edit
+python prepare.py "$SOURCE_PLY" "$E318/labels.npy" "$E320/desk_points.npz" \
+    "$E318" "$REVIEW_IMAGES" "$PREPARED"
+npm install
+node build.mjs "$PREPARED" "$OUTPUT_HTML"
+```
+
+The preparation retains only E318 positives whose centers agree with both
+laptop silhouettes. Static PLY rows are preserved, and the mobile centers
+are rebased around the notebook pivot. The HTML embeds both arrays and the
+renderer. Open it as a local file in a WebGL 2 browser. The two review views
+were not used to filter membership. They check projected point leakage and
+help distinguish what moves from reconstruction artifacts exposed at the
+source location.

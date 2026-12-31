@@ -1,0 +1,10 @@
+{
+  "name": "tum-desk-gaussian-edit-demo",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@sparkjsdev/spark": "2.5.0",
+    "three": "0.180.0",
+    "esbuild": "0.27.4"
+  }
+}
