@@ -894,3 +894,25 @@ The predictions retain native category numbers for every common point.
 The view renderer fixes visibility once for every method and maps related
 categories to shared display colors. Desk has no pointwise annotations in
 this experiment. The two displays are for qualitative comparison.
+
+## E321 TUM Desk input and transfer audit
+
+Run both S3DIS models on the same E320 Desk cloud and on the annotated
+`Area_5/office_1` room from the [Stanford aligned release](https://cvg-data.inf.ethz.ch/s3dis/Stanford3dDataset_v1.2_Aligned_Version.zip).
+For RandLA-Net also use `Area_3/office_1`. Concatenate the room's instance
+annotation files into `coord` and `color` arrays and retain the class IDs
+as `truth` in the NPZ. Use the runner with and without `--reference`.
+
+```bash
+python run_tum_desk_points.py "$ROOM" "$ASSETS" pointnet2 "$OUT/pointnet2-ref" --device cuda --reference
+python run_tum_desk_points.py "$ROOM" "$ASSETS" randla "$OUT/randla-ref" --device cuda --reference
+```
+
+The flag uses three hard-label votes for PointNet++. For RandLA-Net it uses
+spatial possibility sampling, smoothed scores and nearest-voxel label
+reprojection in the standalone runner. On Area 5, keep points within 1.35 m
+in XY from the median table coordinate and within 1.5 m of the room's minimum
+height. Score the same retained points with and without the rest of the room
+as input. Use classes present in the scored ground truth for the mean IoU.
+For PTv3 use the Pointcept demo `sample1.npz`, its raw RGB, normals and
+`segment20` labels with the same `scannet20` head as E320.

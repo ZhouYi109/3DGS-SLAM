@@ -17,7 +17,7 @@ S3DIS = ("ceiling", "floor", "wall", "beam", "column", "window", "door",
          "table", "chair", "sofa", "bookcase", "board", "clutter")
 
 
-def pointnet2(coord, color, assets, device):
+def pointnet2(coord, color, assets, device, reference=False):
     project = assets / "Pointnet_Pointnet2_pytorch"
     sys.path.insert(0, str(project))
     from models.pointnet2_sem_seg import get_model
@@ -35,9 +35,8 @@ def pointnet2(coord, color, assets, device):
     points = np.float32(np.column_stack((coord, color / 255., coord / maximum)))
     grid = (np.ceil((maximum[:2] - 1.) / .5).astype(int) + 1).clip(min=1)
     rng = np.random.default_rng(320)
-    batches = []
-    for y in range(grid[1]):
-        for x in range(grid[0]):
+    def blocks():
+        for y, x in np.ndindex(grid[1], grid[0]):
             upper = np.minimum(np.array([x, y]) * .5 + 1., maximum[:2])
             lower = upper - 1.
             local = np.flatnonzero(((coord[:, :2] >= lower-.001) &
@@ -47,14 +46,21 @@ def pointnet2(coord, color, assets, device):
                 ids = rng.permutation(np.r_[local, rng.choice(local, missing, replace=missing > len(local))])
                 feat = points[ids].copy()
                 feat[:, :2] -= lower + .5
-                batches.extend(zip(ids.reshape(-1, 4096), feat.reshape(-1, 4096, 9), strict=True))
+                yield from zip(ids.reshape(-1, 4096), feat.reshape(-1, 4096, 9), strict=True)
+
     scores = np.zeros((len(points), len(S3DIS)), dtype="float32")
     visits = np.zeros(len(points), dtype=np.int32)
-    for start in range(0, len(batches), 8):
-        ids, values = zip(*batches[start:start+8], strict=True)
-        logits, _ = model(torch.from_numpy(np.stack(values)).to(device).transpose(1, 2))
-        np.add.at(scores, np.concatenate(ids), logits.exp().cpu().numpy().reshape(-1, len(S3DIS)))
-        np.add.at(visits, np.concatenate(ids), 1)
+    for _ in range(3 if reference else 1):
+        batches = list(blocks())
+        for start in range(0, len(batches), 8):
+            ids, values = zip(*batches[start:start+8], strict=True)
+            logits, _ = model(torch.from_numpy(np.stack(values)).to(device).transpose(1, 2))
+            ids = np.concatenate(ids)
+            if reference:
+                np.add.at(scores, (ids, logits.argmax(-1).cpu().numpy().reshape(-1)), 1)
+            else:
+                np.add.at(scores, ids, logits.exp().cpu().numpy().reshape(-1, len(S3DIS)))
+            np.add.at(visits, ids, 1)
     if not visits.all():
         raise ValueError("PointNet++ blocks missed input points")
     return scores.argmax(1), S3DIS
@@ -82,7 +88,7 @@ def randla_model(path, device):
                                   grid_size=.04).to(device).eval()
 
 
-def randla(coord, color, assets, device):
+def randla(coord, color, assets, device, reference=False):
     from scipy.spatial import cKDTree
 
     model = randla_model(assets / "randlanet_upstream.py", device)
@@ -101,8 +107,10 @@ def randla(coord, color, assets, device):
     scores = np.zeros((len(xyz), len(S3DIS)), dtype="float32")
     count = min(len(xyz), 40960)
     visits = np.zeros(len(xyz), dtype=np.int32)
-    while visits.min() < 2:
-        _, nearest = tree.query(xyz[np.argmin(visits)], k=count, workers=4)
+    possibility = rng.random(len(xyz)) * 1e-3 if reference else None
+    while (possibility.min() <= .5 if reference else visits.min() < 2):
+        center = xyz[np.argmin(possibility if reference else visits)]
+        _, nearest = tree.query(center, k=count, workers=4)
         chosen = rng.permutation(np.r_[nearest, rng.choice(nearest, 40960-count)])
         points = xyz[chosen].copy()
         points[:, :2] -= points[:, :2].mean(0)
@@ -119,13 +127,19 @@ def randla(coord, color, assets, device):
             points = sampled
         result = model(inputs).softmax(-1)[0].cpu().numpy()
         used, first = np.unique(chosen, return_index=True)
-        scores[used] += result[first]
+        if reference:
+            squared = ((xyz[used] - center)**2).sum(1)
+            possibility[used] += (1 - squared / squared.max().clip(min=1e-12))**2
+            scores[used] = .95 * scores[used] + .05 * result[first]
+        else:
+            scores[used] += result[first]
         visits[used] += 1
-    return scores.argmax(1)[inverse], S3DIS
+    remap = tree.query(coord, k=1, workers=4)[1] if reference else inverse
+    return scores.argmax(1)[remap], S3DIS
 
 
 @torch.inference_mode()
-def main(cloud, assets, method, output, device):
+def main(cloud, assets, method, output, device, reference=False):
     torch.set_num_threads(6)
     torch.manual_seed(320)
     with np.load(cloud) as data:
@@ -144,13 +158,14 @@ def main(cloud, assets, method, output, device):
         classes = preset.heads["scannet20"].class_names
     else:
         infer = {"pointnet2": pointnet2, "randla": randla}[method]
-        prediction, classes = infer(coord, color, assets, device)
+        prediction, classes = infer(coord, color, assets, device, reference=reference)
     elapsed = perf_counter() - start
     if prediction.shape != (len(coord),) or not np.isin(prediction, np.arange(len(classes))).all():
         raise ValueError("Expected one valid category for every source point")
     output.mkdir(parents=True, exist_ok=False)
     np.save(output / "label.npy", prediction.astype("uint8"))
-    summary = dict(method=method, device=device, seconds=elapsed, points=len(coord), classes=classes,
+    summary = dict(method=method, device=device, reference=reference, seconds=elapsed,
+                   points=len(coord), classes=classes,
                    counts=np.bincount(prediction, minlength=len(classes)).tolist())
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary), flush=True)
@@ -163,4 +178,6 @@ if __name__ == "__main__":
     parser.add_argument("method", choices=("ptv3", "pointnet2", "randla"))
     parser.add_argument("output", type=Path)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--reference", action="store_true",
+                        help="Use reference-style block voting and reprojection for S3DIS models")
     main(**vars(parser.parse_args()))
