@@ -860,3 +860,37 @@ extracts masks automatically and queries the fitted field with `laptop`.
 vertex order. Both runs record timings, the exact split, and per-view
 foreground area and alpha coverage in `summary.json`. The TUM sequence
 has no instance labels in this setup, so these overlays are qualitative.
+
+## E320 TUM Desk point segmentation
+
+Build the shared RGB point cloud from the 84 registered Kinect maps in
+`datasets/tum/E226/replay_train_depth`. The preparation script checks the
+original 499/72 split, backprojects every third pixel in each image axis,
+fuses 12 mm voxels with at least two samples, and estimates local normals.
+Use the FastGS environment and place InstantGS `src` and InfiniSplat
+`python` on `PYTHONPATH` for COLMAP loading and SciPy.
+
+```bash
+python prepare_tum_desk_points.py "$ROOT/datasets/tum/E226" "$RUN"
+python run_tum_desk_points.py "$RUN/desk_points.npz" "$ASSETS" ptv3 "$RUN/ptv3"
+python run_tum_desk_points.py "$RUN/desk_points.npz" "$ASSETS" pointnet2 "$RUN/pointnet2" --device cuda
+python run_tum_desk_points.py "$RUN/desk_points.npz" "$ASSETS" randla "$RUN/randla" --device cuda
+python render_tum_desk_points.py "$RUN"
+```
+
+Use the verified PTv3 ScanNet checkpoint and the same local CPU package as
+E317. Place `ptv3.pth` in `$ASSETS`. For PointNet++ use
+[yanx27's implementation and Area 5 checkpoint](https://github.com/yanx27/Pointnet_Pointnet2_pytorch/tree/eb64fe0b4c24055559cea26299cb485dcb43d8dd)
+inside `$ASSETS/Pointnet_Pointnet2_pytorch`. For RandLA-Net stage Open3D-ML's
+standalone [network source](https://github.com/isl-org/Open3D-ML/blob/main/ml3d/torch/models/randlanet.py)
+at `$ASSETS/randlanet_upstream.py` and the
+[S3DIS weights](https://storage.googleapis.com/open3d-releases/model-zoo/randlanet_s3dis_202201071330utc.pth)
+at `$ASSETS/randlanet_s3dis.pth`. Stage source and weights locally before
+uploading. The runner uses the published torch layers with a standalone
+SciPy KNN pipeline and the S3DIS config of five levels, 4 cm subsampling,
+and raw RGB values. The Open3D-ML weights have SHA-256
+`b0c5c8148d363c10b7fd33105df5e8b7efeecaa0674650c4761466a94e4d4c87`.
+The predictions retain native category numbers for every common point.
+The view renderer fixes visibility once for every method and maps related
+categories to shared display colors. Desk has no pointwise annotations in
+this experiment. The two displays are for qualitative comparison.
