@@ -1,6 +1,8 @@
 """Fit LangSplat's language field using the shared frozen TUM FastGS cameras."""
 
+import argparse
 import importlib.util
+import json
 from pathlib import Path
 import sys
 from time import perf_counter
@@ -15,6 +17,7 @@ from tum_semantic_demo import elapsed, open_rgb, raster
 
 
 LEVELS = ("s", "m", "l")
+TEXT_PROMPTS = ["laptop", "object", "things", "stuff", "texture"]
 CLIP_MEAN = (.48145466, .4578275, .40821073)
 CLIP_STD = (.26862954, .26130258, .27577711)
 
@@ -81,8 +84,7 @@ def describe_frames(projects, data, names, output):
         "ViT-B-16", pretrained=str(app / "weights/clip-vit-b16.bin"), device="cuda",
     ).eval()
     tokenize = open_clip.get_tokenizer("ViT-B-16")
-    phrases = ["laptop", "object", "things", "stuff", "texture"]
-    text = normalize(clip.encode_text(tokenize(phrases).cuda()), dim=-1)
+    text = normalize(clip.encode_text(tokenize(TEXT_PROMPTS).cuda()), dim=-1)
     sam = sam_model_registry["vit_l"](
         checkpoint=str(projects / "FlashSplat/sam_vit_l_complete.pth"),
     ).cuda().eval()
@@ -112,9 +114,13 @@ def describe_frames(projects, data, names, output):
     return text, descriptions, torch.cat(features).cuda()
 
 
-def train_codec(app, embeddings, output):
+def make_codec(app):
     source = import_source("langsplat_autoencoder", app / "upstream/autoencoder/model.py")
-    codec = source.Autoencoder([256, 128, 64, 32, 3], [16, 32, 64, 128, 256, 256, 512]).cuda()
+    return source.Autoencoder([256, 128, 64, 32, 3], [16, 32, 64, 128, 256, 256, 512]).cuda()
+
+
+def train_codec(app, embeddings, output):
+    codec = make_codec(app)
     optim = torch.optim.Adam(codec.parameters(), lr=.0007)
     for _ in range(100):
         order = torch.randperm(len(embeddings), device="cuda")
@@ -165,12 +171,14 @@ def train_field(cloud, codec, descriptions, k, views, names, width, height, step
     return latent.detach()
 
 
+def relevance_scores(sims):
+    return (10 * (sims[..., 0] - sims[..., 1:].amax(-1))).sigmoid()
+
+
 def fit_language(projects, data, cloud, k, views, train, width, height, steps, output):
     before = perf_counter()
     app = projects / "LangSplat"
     # Cover the complete camera path and keep the existing training-only benchmark views.
-    import json
-
     anchors = json.loads((projects / "FlashSplat/tum_desk_prompts.json").read_text())["frames"]
     planned = set(anchors) | {train[i] for i in np.linspace(0, len(train) - 1, 40, dtype=int)}
     names = [name for name in train if name in planned]
@@ -195,7 +203,7 @@ def fit_language(projects, data, cloud, k, views, train, width, height, steps, o
         for channels in rendered.split(3, dim=-1):
             pixels = codec.decode(channels.reshape(-1, 3))
             sims = (pixels @ text.T).reshape(height // 2, width // 2, -1)
-            relevance = (10 * (sims[..., 0] - sims[..., 1:].amax(-1))).sigmoid()
+            relevance = relevance_scores(sims)
             relevance = torch.where(alpha[..., 0] >= .5, relevance, torch.zeros_like(relevance))
             smoothed = cv2.blur(relevance.cpu().numpy(), (15, 15))
             scores.append((relevance + torch.as_tensor(smoothed, device="cuda")) / 2)
@@ -207,3 +215,47 @@ def fit_language(projects, data, cloud, k, views, train, width, height, steps, o
     return segment, names, dict(query="laptop", clip="ViT-B-16/laion2b_s34b_b88k",
                                 sam="ViT-L", embedding_count=len(embeddings), preparation_s=preparation_s,
                                 autoencoder_s=codec_s, field_s=field_s, semantic_levels=LEVELS)
+
+
+@torch.no_grad()
+def export_membership(projects, checkpoint, output, threshold):
+    """Query the frozen language codes in PLY row order for rigid editing."""
+    import open_clip
+
+    start = perf_counter()
+    app = projects / "LangSplat"
+    codec = make_codec(app).eval()
+    codec.load_state_dict(torch.load(checkpoint / "autoencoder.pth", weights_only=True))
+    clip = open_clip.create_model(
+        "ViT-B-16", pretrained=str(app / "weights/clip-vit-b16.bin"), device="cuda",
+    ).eval()
+    tokenize = open_clip.get_tokenizer("ViT-B-16")
+    texts = normalize(clip.encode_text(tokenize(TEXT_PROMPTS).cuda()), dim=-1)
+    latent = torch.load(checkpoint / "gaussian_language.pt", map_location="cpu", weights_only=True)
+    if latent.ndim != 3 or latent.shape[1:] != (len(LEVELS), 3):
+        raise ValueError("Expected three LangSplat codes per source Gaussian")
+    relevance = []
+    for batch in latent.split(4096):
+        decoded = codec.decode(batch.flatten(0, 1).cuda())
+        relevance.append(relevance_scores(decoded @ texts.T).reshape(len(batch), len(LEVELS)).cpu())
+    scores = torch.cat(relevance).numpy()
+    best = scores.max(axis=1)
+    # Unlike the E319 view masks, this threshold is applied once to the 3D
+    # Gaussian scores and is fixed as the user changes camera views.
+    membership = best >= threshold
+    output.mkdir(parents=True, exist_ok=False)
+    np.save(output / "relevance.npy", scores)
+    np.save(output / "labels.npy", membership)
+    result = dict(method="LangSplat", query="laptop", threshold=threshold,
+                  levels=list(LEVELS), candidates=int(membership.sum()), source=len(membership),
+                  seconds=elapsed(start))
+    (output / "membership.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps(result, indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Export per-Gaussian LangSplat laptop labels.")
+    for argument in ("projects", "checkpoint", "output"):
+        parser.add_argument(argument, type=Path)
+    parser.add_argument("--threshold", type=float, default=.5)
+    export_membership(**vars(parser.parse_args()))

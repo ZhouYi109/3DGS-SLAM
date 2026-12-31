@@ -958,3 +958,23 @@ node build.mjs "$PREPARED" "$OUTPUT_HTML"
 The editor export expands InstantGS's signed SH bytes with the stored
 per-block exponents to a standard float PLY before splitting the object.
 Use the same selection silhouettes, review views, and controls as E322.
+
+## E325 TUM Desk interactive pose with LangSplat
+
+Use E319's three-scale language codes, autoencoder, and FastGS PLY together.
+With E319's OpenCLIP environment, decode the codes in PLY order and query
+`laptop` with the same four generic negatives. Keep a Gaussian as a
+candidate if the query equals or exceeds the strongest negative in any
+of the three scales (relevance 0.5).
+
+```bash
+python "$ADAPTERS/tum_langsplat_features.py" "$ROOT" "$E319" "$RESULT"
+python prepare.py "$FASTGS_PLY" "$RESULT/labels.npy" "$E320/desk_points.npz" \
+    "$E319" "$REVIEW_IMAGES" "$PREPARED" --method LangSplat --check-footprint
+node build.mjs "$PREPARED" "$OUTPUT_HTML"
+```
+
+The two selection views use the same traced contours as E322. The
+footprint check also projects each splat's covariance and keeps a candidate
+if at least 75% of the sampled Gaussian support lies in the contour in
+both views. Every rejected Gaussian remains in the fixed layer.

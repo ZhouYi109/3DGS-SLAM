@@ -92,6 +92,42 @@ def project(xyz, rotation, translation, intrinsics, size, polygon):
     return x, y, z, visible, hit
 
 
+def footprint_inside(cloud, properties, rotation, translation, intrinsics, size, polygon):
+    """Check whether a splat projects mostly inside the selected instance."""
+    pose = cloud[:, :3] @ rotation.T + translation
+    x, y, z = pose.T
+    fx, fy, cx, cy = intrinsics
+    centers = np.column_stack((fx * x / z + cx, fy * y / z + cy))
+    jacobian = np.zeros((len(cloud), 2, 3))
+    jacobian[:, 0, 0], jacobian[:, 1, 1] = fx / z, fy / z
+    jacobian[:, 0, 2], jacobian[:, 1, 2] = -fx * x / z**2, -fy * y / z**2
+    quat = cloud[:, [properties.index(f"rot_{i}") for i in range(4)]]
+    w, a, b, c = (quat / np.linalg.norm(quat, axis=1, keepdims=True)).T
+    axes = np.stack((
+        1 - 2 * (b*b + c*c), 2 * (a*b - w*c), 2 * (a*c + w*b),
+        2 * (a*b + w*c), 1 - 2 * (a*a + c*c), 2 * (b*c - w*a),
+        2 * (a*c - w*b), 2 * (b*c + w*a), 1 - 2 * (a*a + b*b),
+    ), axis=1).reshape(-1, 3, 3)
+    scale = np.exp(cloud[:, [properties.index(f"scale_{i}") for i in range(3)]])
+    linear = jacobian @ rotation @ (axes * scale[:, None, :])
+    covariance = linear @ linear.transpose(0, 2, 1) + .3 * np.eye(2)
+    ellipse = np.linalg.cholesky(covariance)
+
+    angle = np.linspace(0, 2*np.pi, 24, endpoint=False)
+    circle = np.stack((np.cos(angle), np.sin(angle)))
+    mask = Image.new("L", size)
+    ImageDraw.Draw(mask).polygon(polygon, fill=255)
+    mask = np.asarray(mask.filter(ImageFilter.MaxFilter(5)))
+    support = np.zeros(len(cloud))
+    # Annular masses approximate the splat's image-plane Gaussian support
+    # at normalized radii 0.8, 1.6, and 2.4 standard deviations.
+    for radius, mass in ((.8, .513), (1.6, .351), (2.4, .136)):
+        samples = np.rint(centers[:, :, None] + radius * (ellipse @ circle)).astype(int)
+        rows, cols = samples[:, 1].clip(0, size[1] - 1), samples[:, 0].clip(0, size[0] - 1)
+        support += (mask[rows, cols] > 0).mean(axis=1) * mass
+    return support >= .75
+
+
 def review_thumbnail(image_path, output, polygon, projection, source, accepted):
     with Image.open(image_path) as image:
         panel = image.convert("RGB")
@@ -103,11 +139,11 @@ def review_thumbnail(image_path, output, polygon, projection, source, accepted):
     panel.save(output)
 
 
-def main(source, labels, poses, segmentation, review_images, output, backend):
+def main(source, labels, poses, segmentation, review_images, output, backend, method, check_footprint):
     header, properties, cloud = read_cloud(source)
     membership = np.load(labels)
     if membership.shape != (len(cloud),) or not np.isin(membership, [0, 1]).all():
-        raise ValueError("SAGA membership must be binary and aligned to PLY rows")
+        raise ValueError("Semantic membership must be binary and aligned to PLY rows")
     original = membership.astype(bool)
     if properties[:3] != ["x", "y", "z"]:
         raise ValueError("Unexpected Gaussian coordinate order")
@@ -127,13 +163,22 @@ def main(source, labels, poses, segmentation, review_images, output, backend):
         if frame in INSPECTION:
             accepted &= projections[frame][-1]
 
+    centers_inside = int(accepted.sum())
+    if check_footprint:
+        for frame, polygon in INSPECTION.items():
+            idx = ids[frame]
+            accepted[accepted] = footprint_inside(
+                cloud[accepted], properties, cameras["rotation"][idx], cameras["translation"][idx],
+                intrinsics, size, polygon,
+            )
+
     output.mkdir(parents=True, exist_ok=True)
     if not accepted.any() or np.any(accepted & ~original):
         raise ValueError("Invalid mobile selection")
     object_cloud = cloud[accepted]
     pivot = np.median(object_cloud[:, :3], axis=0)
     object_cloud[:, :3] -= pivot
-    # All rejected SAGA labels remain in the background at their original positions.
+    # Rejected semantic candidates remain in the background at their original positions.
     write_cloud(output / "background.ply.gz", header, cloud[~accepted])
     write_cloud(output / "laptop.ply.gz", header, object_cloud)
     np.save(output / "mobile_ids.npy", np.flatnonzero(accepted))
@@ -149,7 +194,8 @@ def main(source, labels, poses, segmentation, review_images, output, backend):
         review_thumbnail(image, output / f"{frame}-check.png", polygon, projection,
                          original, accepted)
 
-    info = dict(backend=backend, source=int(len(cloud)), saga=int(original.sum()), laptop=int(accepted.sum()),
+    info = dict(backend=backend, method=method, source=int(len(cloud)), candidates=int(original.sum()),
+                centers_inside=centers_inside, footprint_check=check_footprint, laptop=int(accepted.sum()),
                 background=int((~accepted).sum()), pivot=pivot.tolist(), views=views,
                 vertical_fov=float(np.degrees(2 * np.arctan(size[1] / (2 * intrinsics[1])))),
                 review=report)
@@ -162,4 +208,6 @@ if __name__ == "__main__":
     for argument in ("source", "labels", "poses", "segmentation", "review_images", "output"):
         parser.add_argument(argument, type=Path)
     parser.add_argument("--backend", choices=("FastGS", "InstantGS"), default="FastGS")
+    parser.add_argument("--method", choices=("SAGA", "LangSplat"), default="SAGA")
+    parser.add_argument("--check-footprint", action="store_true")
     main(**vars(parser.parse_args()))
